@@ -1,0 +1,243 @@
+"""The tabletop scene: a Franka Panda arm, a table, items and two cameras.
+
+Frames and units
+    World frame = robot base frame. The origin is the centre of the robot's base,
+    on the table surface.
+        +x  forward, away from the robot
+        +y  the robot's left
+        +z  up (the table top is z = 0)
+    Distances are metres, angles are radians, quaternions are (w, x, y, z).
+"""
+
+from dataclasses import dataclass
+from pathlib import Path
+
+import mujoco
+import numpy as np
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+PANDA_XML = REPO_ROOT / "third_party/mujoco_menagerie/franka_emika_panda/panda.xml"
+
+ARM_JOINTS = [f"joint{i}" for i in range(1, 8)]
+FINGER_JOINTS = ["finger_joint1", "finger_joint2"]
+
+# Resting pose: arm bent, gripper pointing straight down, jaws opening left-right (along y).
+HOME_ARM_QPOS = np.array([0, 0, 0, -np.pi / 2, 0, np.pi / 2, np.pi / 4])
+FINGER_OPEN = 0.04  # each finger slides 0-4 cm, so the jaws open to 8 cm
+FINGER_CLOSED = 0.0
+
+TABLE_SIZE = np.array([1.3, 1.2, 0.04])  # length (x), width (y), thickness
+TABLE_CENTER_X = 0.35
+TABLE_HEIGHT = 0.75  # table top above the floor
+
+# Distance from the hand's frame to the point midway between the fingertips.
+HAND_TO_TCP = 0.1034
+# Only about 4.5 cm fits between the fingertips and the palm, so tall items must be grasped
+# near the top (the bottle by its neck) or from the side.
+
+BOX = mujoco.mjtGeom.mjGEOM_BOX
+CYLINDER = mujoco.mjtGeom.mjGEOM_CYLINDER
+SPHERE = mujoco.mjtGeom.mjGEOM_SPHERE
+
+
+@dataclass(frozen=True)
+class Shape:
+    """One solid. `size` holds MuJoCo half-sizes; `z` is its centre above the item's base."""
+
+    type: mujoco.mjtGeom
+    size: tuple[float, ...]
+    z: float
+    rgb: tuple[float, float, float]
+
+
+@dataclass(frozen=True)
+class Item:
+    name: str
+    mass: float
+    xy: tuple[float, float]
+    shapes: tuple[Shape, ...]
+    grip_width: float  # width the jaws must span at the widest intended grasp
+    yaw: float = 0.0
+
+
+# Simple shapes at real grocery sizes. An item's origin is the centre of its base.
+ITEMS = (
+    Item("cube", 0.10, (0.45, 0.00), (Shape(BOX, (0.025, 0.025, 0.025), 0.025, (0.85, 0.20, 0.20)),), 0.050),
+    Item("can", 0.35, (0.55, 0.18), (Shape(CYLINDER, (0.033, 0.051), 0.051, (0.90, 0.55, 0.15)),), 0.066),
+    Item("carton", 0.50, (0.62, -0.02), (Shape(BOX, (0.022, 0.046, 0.088), 0.088, (0.95, 0.85, 0.30)),), 0.044, 0.3),
+    Item(
+        "bottle",
+        0.40,
+        (0.53, -0.20),
+        (
+            Shape(CYLINDER, (0.030, 0.070), 0.070, (0.25, 0.65, 0.35)),
+            Shape(CYLINDER, (0.013, 0.025), 0.165, (0.95, 0.95, 0.95)),
+        ),
+        0.060,
+    ),
+    Item("ball", 0.06, (0.38, 0.20), (Shape(SPHERE, (0.030,), 0.030, (0.25, 0.45, 0.90)),), 0.060),
+)
+
+
+def look_at(eye, target, up=(0.0, 0.0, 1.0)) -> np.ndarray:
+    """Quaternion for a camera at `eye` facing `target`. MuJoCo cameras look along their -z axis."""
+    eye, target, up = (np.asarray(v, dtype=float) for v in (eye, target, up))
+    z = eye - target
+    z /= np.linalg.norm(z)
+    x = np.cross(up, z)
+    x /= np.linalg.norm(x)
+    quat = np.zeros(4)
+    mujoco.mju_mat2Quat(quat, np.column_stack([x, np.cross(z, x), z]).ravel())
+    return quat
+
+
+def _add_surroundings(spec: mujoco.MjSpec) -> None:
+    spec.visual.headlight.ambient = [0.3, 0.3, 0.3]
+    spec.visual.headlight.diffuse = [0.2, 0.2, 0.2]
+    # Largest offscreen image we can render.
+    spec.visual.global_.offwidth, spec.visual.global_.offheight = 1280, 960
+
+    spec.add_texture(
+        name="sky",
+        type=mujoco.mjtTexture.mjTEXTURE_SKYBOX,
+        builtin=mujoco.mjtBuiltin.mjBUILTIN_GRADIENT,
+        rgb1=[0.80, 0.86, 0.92],
+        rgb2=[0.55, 0.62, 0.70],
+        width=256,
+        height=1536,
+    )
+
+    world = spec.worldbody
+    world.add_light(pos=[0.4, -0.6, 2.0], dir=[0.0, 0.3, -1.0], diffuse=[0.5, 0.5, 0.5])
+    world.add_geom(
+        name="floor",
+        type=mujoco.mjtGeom.mjGEOM_PLANE,
+        size=[3, 3, 0.1],
+        pos=[0, 0, -TABLE_HEIGHT],
+        rgba=[0.45, 0.48, 0.52, 1],
+    )
+    world.add_geom(
+        name="table_top",
+        type=BOX,
+        size=TABLE_SIZE / 2,
+        pos=[TABLE_CENTER_X, 0, -TABLE_SIZE[2] / 2],
+        rgba=[0.72, 0.58, 0.42, 1],
+        friction=[1.0, 0.005, 0.0001],
+    )
+    leg = (TABLE_HEIGHT - TABLE_SIZE[2]) / 2
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            world.add_geom(
+                type=BOX,
+                size=[0.03, 0.03, leg],
+                pos=[
+                    TABLE_CENTER_X + sx * (TABLE_SIZE[0] / 2 - 0.05),
+                    sy * (TABLE_SIZE[1] / 2 - 0.05),
+                    -TABLE_SIZE[2] - leg,
+                ],
+                rgba=[0.35, 0.28, 0.20, 1],
+            )
+
+
+def _set_up_gripper(spec: mujoco.MjSpec) -> None:
+    """Command the gripper in metres of finger travel, and give it a realistic squeeze.
+
+    The stock model acts like a weak spring (about 3 N on a can) and drops things. This one
+    is stiff but capped. The motor's force is shared by two fingers, so 70 N is 35 N per
+    finger.
+    """
+    stiffness, damping, max_force = 10_000.0, 100.0, 70.0
+    gripper = spec.actuator("actuator8")
+    gripper.name = "gripper"
+    gripper.gainprm[0] = stiffness
+    gripper.biasprm[1], gripper.biasprm[2] = -stiffness, -damping
+    gripper.ctrlrange = [FINGER_CLOSED, FINGER_OPEN]
+    gripper.forcerange = [-max_force, max_force]
+
+
+def _cancel_arm_gravity(spec: mujoco.MjSpec) -> None:
+    """Hold the arm's own weight, as a real Panda's controller does, so it does not sag."""
+    for body in spec.bodies:
+        if body.name != "world":
+            body.gravcomp = 1
+
+
+def _add_tool_point_and_cameras(spec: mujoco.MjSpec) -> None:
+    hand = spec.body("hand")
+    # Tool centre point (TCP): midway between the fingertips. This is the frame we will
+    # command when moving the arm.
+    hand.add_site(name="tcp", pos=[0, 0, HAND_TO_TCP], size=[0.004] * 3, rgba=[1, 0, 1, 1], group=4)
+
+    # Wrist camera, bolted to the front of the hand and tilted towards the fingertips.
+    # Cosmetic housing only: it does not collide and has no mass.
+    eye = np.array([0.075, 0.0, 0.035])
+    aim = np.array([0.0, 0.0, HAND_TO_TCP + 0.20])
+    quat = look_at(eye, aim, up=(1, 0, 0))
+    hand.add_geom(
+        name="wrist_camera_housing",
+        type=BOX,
+        size=[0.045, 0.012, 0.012],
+        pos=eye - 0.016 * (aim - eye) / np.linalg.norm(aim - eye),
+        quat=quat,
+        rgba=[0.12, 0.12, 0.14, 1],
+        contype=0,
+        conaffinity=0,
+        mass=0,
+        group=2,
+    )
+    hand.add_camera(name="wrist", pos=eye, quat=quat, fovy=62)
+
+    eye = [1.55, -1.05, 0.95]
+    spec.worldbody.add_camera(name="third_person", pos=eye, quat=look_at(eye, [0.30, 0.0, 0.30]), fovy=45)
+
+
+def _add_item(spec: mujoco.MjSpec, item: Item) -> None:
+    body = spec.worldbody.add_body(
+        name=item.name,
+        pos=[*item.xy, 0.0],
+        quat=[np.cos(item.yaw / 2), 0, 0, np.sin(item.yaw / 2)],
+    )
+    body.add_freejoint(name=f"{item.name}_free")
+    for i, shape in enumerate(item.shapes):
+        body.add_geom(
+            name=f"{item.name}_{i}",
+            type=shape.type,
+            size=[*shape.size, *[0.0] * (3 - len(shape.size))],
+            pos=[0, 0, shape.z],
+            rgba=[*shape.rgb, 1],
+            mass=item.mass / len(item.shapes),
+            # Sliding, twisting and rolling friction. condim=6 enables all three, so
+            # items resist spinning in the jaws and the ball does not roll forever.
+            friction=[1.0, 0.01, 0.001],
+            condim=6,
+        )
+
+
+def build_model(items: tuple[Item, ...] = ITEMS) -> mujoco.MjModel:
+    """Build the scene. Keyframe "home" has the arm at rest and every item in place."""
+    if not PANDA_XML.exists():
+        raise FileNotFoundError(f"{PANDA_XML} is missing. Run scripts/setup.sh first.")
+    spec = mujoco.MjSpec.from_file(str(PANDA_XML))
+    spec.modelname = "tabletop"
+    spec.option.timestep = 0.002
+    spec.option.cone = mujoco.mjtCone.mjCONE_ELLIPTIC  # with impratio, reduces slow slipping in a grasp
+    spec.option.impratio = 10
+
+    _cancel_arm_gravity(spec)  # must run before the items are added, so they still fall
+    _add_surroundings(spec)
+    _set_up_gripper(spec)
+    _add_tool_point_and_cameras(spec)
+    for item in items:
+        _add_item(spec, item)
+
+    home = spec.key("home")
+    item_qpos = [[*i.xy, 0, np.cos(i.yaw / 2), 0, 0, np.sin(i.yaw / 2)] for i in items]
+    home.qpos = np.concatenate([HOME_ARM_QPOS, [FINGER_OPEN] * 2, *item_qpos])
+    home.ctrl = np.append(HOME_ARM_QPOS, FINGER_OPEN)
+    return spec.compile()
+
+
+def reset(model: mujoco.MjModel, data: mujoco.MjData) -> None:
+    """Return the arm and all items to their starting positions."""
+    mujoco.mj_resetDataKeyframe(model, data, model.key("home").id)
+    mujoco.mj_forward(model, data)

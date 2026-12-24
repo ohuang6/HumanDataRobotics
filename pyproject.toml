@@ -1,0 +1,19 @@
+[project]
+name = "hdr"
+version = "0.0.1"
+description = "Teaching a simulated robot arm to pick things up from human video"
+requires-python = ">=3.12"
+dependencies = ["mujoco>=4.2,<5", "numpy", "pillow"]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
