@@ -1,4 +1,4 @@
-"""The tabletop scene: a Franka Panda arm, a table, items and two cameras.
+"""The tabletop scene: a Franka Panda arm, a table, a ball and two cameras.
 
 Frames and units
     World frame = robot base frame. The origin is the centre of the robot's base,
@@ -9,7 +9,7 @@ Frames and units
     Distances are metres, angles are radians, quaternions are (w, x, y, z).
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import mujoco
@@ -60,10 +60,11 @@ class Item:
     yaw: float = 0.0
 
 
-# Simple shapes at real grocery sizes. An item's origin is the centre of its base.
-ITEMS = (
+# Every item we have, laid out so they can all be on the table at once. Simple shapes at real
+# grocery sizes. An item's origin is the centre of its base.
+ALL_ITEMS = (
     Item("cube", 0.10, (0.45, 0.00), (Shape(BOX, (0.025, 0.025, 0.025), 0.025, (0.85, 0.20, 0.20)),), 0.050),
-    Item("can", 0.35, (0.55, 0.18), (Shape(CYLINDER, (0.033, 0.051), 0.051, (0.90, 0.55, 0.15)),), 0.066),
+    Item("can", 0.35, (0.55, 0.18), (Shape(CYLINDER, (0.0336, 0.0508), 0.0508, (0.90, 0.55, 0.15)),), 0.067),
     Item("carton", 0.50, (0.62, -0.02), (Shape(BOX, (0.022, 0.046, 0.088), 0.088, (0.95, 0.85, 0.30)),), 0.044, 0.3),
     Item(
         "bottle",
@@ -77,6 +78,10 @@ ITEMS = (
     ),
     Item("ball", 0.06, (0.38, 0.20), (Shape(SPHERE, (0.030,), 0.030, (0.25, 0.45, 0.90)),), 0.060),
 )
+
+# What is on the table by default: one ball, straight in front of the robot.
+BALL = next(item for item in ALL_ITEMS if item.name == "ball")
+ITEMS = (replace(BALL, xy=(0.50, 0.0)),)
 
 
 def look_at(eye, target, up=(0.0, 0.0, 1.0)) -> np.ndarray:
@@ -168,10 +173,11 @@ def _add_tool_point_and_cameras(spec: mujoco.MjSpec) -> None:
     # command when moving the arm.
     hand.add_site(name="tcp", pos=[0, 0, HAND_TO_TCP], size=[0.004] * 3, rgba=[1, 0, 1, 1], group=4)
 
-    # Wrist camera, bolted to the front of the hand and tilted towards the fingertips.
+    # Wrist camera, bolted to the front of the hand and tilted towards the fingertips. The tilt
+    # and the wide view keep a ball in the picture from the home pose right up to the grasp.
     # Cosmetic housing only: it does not collide and has no mass.
     eye = np.array([0.075, 0.0, 0.035])
-    aim = np.array([0.0, 0.0, HAND_TO_TCP + 0.20])
+    aim = np.array([0.0, 0.0, HAND_TO_TCP + 0.08])
     quat = look_at(eye, aim, up=(1, 0, 0))
     hand.add_geom(
         name="wrist_camera_housing",
@@ -185,7 +191,7 @@ def _add_tool_point_and_cameras(spec: mujoco.MjSpec) -> None:
         mass=0,
         group=2,
     )
-    hand.add_camera(name="wrist", pos=eye, quat=quat, fovy=62)
+    hand.add_camera(name="wrist", pos=eye, quat=quat, fovy=75)
 
     eye = [1.55, -1.05, 0.95]
     spec.worldbody.add_camera(name="third_person", pos=eye, quat=look_at(eye, [0.30, 0.0, 0.30]), fovy=45)

@@ -2,12 +2,17 @@ import mujoco
 import numpy as np
 import pytest
 
-from hdr.sim.scene import ARM_JOINTS, FINGER_OPEN, HOME_ARM_QPOS, ITEMS, build_model, reset
+from hdr.sim.scene import ALL_ITEMS, ARM_JOINTS, FINGER_OPEN, HOME_ARM_QPOS, ITEMS, build_model, reset
+
+
+@pytest.fixture(scope="module", params=[ITEMS, ALL_ITEMS], ids=["default", "all_items"])
+def items(request):
+    return request.param
 
 
 @pytest.fixture(scope="module")
-def model():
-    return build_model()
+def model(items):
+    return build_model(items)
 
 
 @pytest.fixture
@@ -17,9 +22,9 @@ def data(model):
     return data
 
 
-def test_degrees_of_freedom(model):
+def test_degrees_of_freedom(model, items):
     # 7 arm joints + 2 fingers + 6 for each free item
-    assert model.nv == 7 + 2 + 6 * len(ITEMS)
+    assert model.nv == 7 + 2 + 6 * len(items)
     assert model.nu == 7 + 1
 
 
@@ -35,8 +40,8 @@ def test_nothing_overlaps_at_the_start(data):
     assert all(contact.dist > -1e-4 for contact in data.contact)
 
 
-def test_scene_is_stable(model, data):
-    start = {item.name: data.body(item.name).xpos.copy() for item in ITEMS}
+def test_scene_is_stable(model, data, items):
+    start = {item.name: data.body(item.name).xpos.copy() for item in items}
     for _ in range(int(3 / model.opt.timestep)):
         mujoco.mj_step(model, data)
     for name, position in start.items():
@@ -46,16 +51,21 @@ def test_scene_is_stable(model, data):
 
 
 def test_items_fit_in_the_gripper():
-    for item in ITEMS:
+    for item in ALL_ITEMS:
         assert item.grip_width <= 2 * FINGER_OPEN - 0.01, item.name
 
 
 @pytest.mark.parametrize("camera", ["third_person", "wrist"])
-def test_cameras_see_every_item(model, data, camera):
+def test_cameras_see_every_item(model, data, items, camera):
     with mujoco.Renderer(model, height=240, width=320) as renderer:
         renderer.enable_segmentation_rendering()
         renderer.update_scene(data, camera=camera)
         image = renderer.render()
     is_geom = image[..., 1] == mujoco.mjtObj.mjOBJ_GEOM
     seen = {model.body(model.geom_bodyid[g]).name for g in np.unique(image[..., 0][is_geom])}
-    assert {item.name for item in ITEMS} <= seen
+    assert {item.name for item in items} <= seen
+
+
+def test_default_scene_is_one_ball_in_front_of_the_robot():
+    assert [item.name for item in ITEMS] == ["ball"]
+    assert ITEMS[0].xy == (0.5, 0.0)

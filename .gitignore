@@ -7,7 +7,7 @@ __pycache__/
 # Generated or downloaded: never commit
 outputs/
 third_party/
-data/
+/data
 
 # Licensed hand model and model weights (this repo is public)
 mano*/
