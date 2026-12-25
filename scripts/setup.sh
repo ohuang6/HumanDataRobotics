@@ -7,7 +7,7 @@ MENAGERIE_REV=0b8773ab17a2472e819ac366cd9f73d4df352435
 PYTHON=${PYTHON:-python3.13}
 
 [ -d .venv ] || "$PYTHON" -m venv .venv
-.venv/bin/pip install -q -e ".[dev]"
+.venv/bin/pip install -q -e ".[dev,learn]"
 
 if [ ! -d third_party/mujoco_menagerie ]; then
   git clone -q --filter=blob:none --no-checkout \

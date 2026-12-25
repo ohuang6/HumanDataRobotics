@@ -1,4 +1,4 @@
-"""Move the gripper to a point: up, across, then straight down."""
+"""Move the gripper smoothly: along waypoints, or to a point by going up, across, then down."""
 
 import numpy as np
 
@@ -56,7 +56,8 @@ def straight_line(T_start: np.ndarray, T_end: np.ndarray) -> list[np.ndarray]:
 def plan_reach(q_start, surface_point) -> list[np.ndarray] | None:
     """Joint angles, one row per CONTROL_PERIOD, that bring the gripper to a point on a surface.
 
-    The first row is `q_start`. Play the path back with `command_at`. The whole path is solved before anything moves. Returns None if any part is out of reach.
+    The first row is `q_start`. Play the path back with `command_at`. The whole path is solved
+    before anything moves. Returns None if any part is out of reach.
     """
     x, y, z = surface_point
     direct = [(x, y)]
@@ -84,8 +85,12 @@ def _plan_via(q_start, stops, z) -> list[np.ndarray] | None:
         *[make_transform(GRIPPER_DOWN, (*stop, TRAVEL_HEIGHT)) for stop in stops],
         make_transform(GRIPPER_DOWN, (*stops[-1], z + SURFACE_CLEARANCE)),
     ]
+    return plan_waypoints(q_start, waypoints)
 
-    q, T = np.array(q_start, dtype=float), T_start
+
+def plan_waypoints(q_start, waypoints: list[np.ndarray]) -> list[np.ndarray] | None:
+    """Joint angles that take the gripper through some poses, stopping briefly at each one."""
+    q, T = np.array(q_start, dtype=float), forward_kinematics(q_start)
     path = [q]
     for waypoint in waypoints:
         for pose in straight_line(T, waypoint):

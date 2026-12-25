@@ -5,12 +5,12 @@ import pytest
 from hdr.motion.reach import plan_reach
 from hdr.sim.force_graph import ForceGraph
 from hdr.sim.forces import NetForce, outside_force
-from hdr.sim.scene import build_model, reset
+from hdr.sim.scene import ALL_ITEMS, build_model, reset
 
 
 @pytest.fixture
 def scene():
-    model = build_model()
+    model = build_model(ALL_ITEMS)
     data = mujoco.MjData(model)
     reset(model, data)
     return model, data
