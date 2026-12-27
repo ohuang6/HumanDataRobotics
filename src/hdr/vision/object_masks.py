@@ -43,11 +43,12 @@ def find_box(image: np.ndarray, name: str) -> tuple[np.ndarray, float]:
 
 
 @torch.inference_mode()
-def track_masks(images: list[np.ndarray], box: np.ndarray) -> np.ndarray:
-    """(frames, height, width) True where the object is visible, given its box in the first picture."""
+def track_masks(images: list[np.ndarray], box: np.ndarray | None = None, outline: np.ndarray | None = None) -> np.ndarray:
+    """(frames, height, width) True where the object is visible, given its box or outline in the first picture."""
     *_, processor, tracker = _load()
     session = processor.init_video_session(video=images, inference_device=DEVICE, dtype=NUMBERS)
-    processor.add_inputs_to_inference_session(session, frame_idx=0, obj_ids=1, input_boxes=[[[float(x) for x in box]]])
+    shown = {"input_masks": [outline]} if box is None else {"input_boxes": [[[float(x) for x in box]]]}
+    processor.add_inputs_to_inference_session(session, frame_idx=0, obj_ids=1, **shown)
     masks = np.zeros((len(images), *images[0].shape[:2]), dtype=bool)
     for output in tracker.propagate_in_video_iterator(session, start_frame_idx=0):
         mask = processor.post_process_masks([output.pred_masks], [images[0].shape[:2]], binarize=True)[0]

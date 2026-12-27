@@ -1,7 +1,7 @@
 """Where is an object of unknown shape, how is it turned, and how big is it? Wrap a box around it.
 
     Robot:   depth pixels -> 3D points -> drop the bad ones -> tightest box       (box_from_points)
-    Videos:  the object's outline in each camera -> shape that best matches them all (box_from_outlines)
+    Videos:  the object's outline in each camera -> box that wraps them all      (box_from_outlines)
 
 Both assume the object rests on the table (z = 0), so one side of the box is vertical.
 
@@ -19,6 +19,8 @@ from hdr.kinematics.transforms import invert
 ABOVE_TABLE = 0.005  # metres; lower points are the table's, seen where the mask is too big
 CELL = 0.01  # metres; points this close to each other belong together
 CROWD = 4  # a cell with fewer points than this is noise
+CORNERS = np.array([[a, b, c] for a in (-0.5, 0.5) for b in (-0.5, 0.5) for c in (-0.5, 0.5)])
+STICKING_OUT = 4  # a pixel of the object outside the box counts as much as this many empty ones inside
 LEFT_OUT = 1.0  # percent of the points that may stick out of each side of the box
 
 
@@ -27,6 +29,11 @@ class Box:
     centre: np.ndarray  # (3,)
     axes: np.ndarray  # (3, 3) one direction per column: the longest side first, the shortest last
     sizes: np.ndarray  # (3,) metres, in the same order
+
+    @property
+    def corners(self) -> np.ndarray:
+        """(8, 3)"""
+        return self.centre + (CORNERS * self.sizes) @ self.axes.T
 
 
 def _box(x, y, turn, length, width, height) -> Box:
@@ -105,53 +112,54 @@ def box_from_points(points: np.ndarray) -> Box:
 # From outlines
 
 
-def _main_part(mask: np.ndarray) -> np.ndarray:
+def main_part(mask: np.ndarray) -> np.ndarray:
     """The mask's biggest piece, without thin threads."""
     mask = cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
     count, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
     return (labels == 1 + np.argmax(stats[1:, cv2.CC_STAT_AREA])).astype(np.uint8) if count > 1 else mask
 
 
-def _shapes() -> list[np.ndarray]:
-    """Points that outline a box, a cylinder along each of its three directions, and a ball.
+def draw(points: np.ndarray, view) -> np.ndarray:
+    """The outline of a box with these corners, filled in, as one camera would see it."""
+    mask, _, projection, corner = view
+    seen = points @ projection[:, :3].T + projection[:, 3]
+    pixels = seen[:, :2] / seen[:, 2:] - corner
+    return cv2.fillConvexPoly(np.zeros_like(mask), cv2.convexHull(np.round(pixels * 16).astype(np.int32)), 1, shift=4)
 
-    All fill a box with sides of 1, and get stretched to size later. The names of real objects do
-    not matter: these only cover the ways a box can be rounded off.
+
+def cropped(mask, camera_matrix, table_from_camera, margin: int | None = None) -> tuple:
+    """What `draw` needs about one camera: the mask cut out of its picture, its area, the projection, and the cut's corner."""
+    rows, columns = np.flatnonzero(mask.any(1)), np.flatnonzero(mask.any(0))
+    if margin is None:
+        margin = max(np.ptp(rows), np.ptp(columns)) // 2 + 10
+    top, left = max(rows[0] - margin, 0), max(columns[0] - margin, 0)
+    part = np.ascontiguousarray(mask[top : rows[-1] + margin, left : columns[-1] + margin])
+    return part, cv2.countNonZero(part), camera_matrix @ invert(table_from_camera)[:3], np.array([left, top])
+
+
+def _wraps(numbers, views) -> np.ndarray:
+    """For each camera, how well the box wraps the object: 1 if it holds all of it and nothing else.
+
+    With everything counted once, a can would stick out of its box: the box's corners are empty, so
+    a smaller box scores better. Counting what sticks out several times makes the box hold the whole
+    object, and still not grow for a few stray pixels.
     """
-    around = np.linspace(0, 2 * np.pi, 24, endpoint=False)
-    ring = np.column_stack([np.cos(around), np.sin(around)]) / 2
-    ends = np.concatenate([np.column_stack([ring, np.full(len(ring), end)]) for end in (-0.5, 0.5)])
-    tilts = np.linspace(-np.pi / 2, np.pi / 2, 13)
-    ball = np.concatenate([np.column_stack([ring * np.cos(a), np.full(len(ring), np.sin(a) / 2)]) for a in tilts])
-    box = np.array([[a, b, c] for a in (-0.5, 0.5) for b in (-0.5, 0.5) for c in (-0.5, 0.5)])
-    return [box, ends, ends[:, [2, 0, 1]], ends[:, [0, 2, 1]], ball]
-
-
-SHAPES = _shapes()
-
-
-def _overlaps(numbers, views, shape) -> np.ndarray:
-    """For each camera, how well the shape covers the object: shared pixels / pixels of either."""
-    x, y, turn, length, width, height = numbers
-    c, s = np.cos(turn), np.sin(turn)
-    corners = (shape + [0, 0, 0.5]) * [length, width, height]
-    corners = np.column_stack([c * corners[:, 0] - s * corners[:, 1] + x, s * corners[:, 0] + c * corners[:, 1] + y, corners[:, 2]])
-    result = []
-    for mask, area, projection, corner in views:
-        seen = corners @ projection[:, :3].T + projection[:, 3]
-        pixels = seen[:, :2] / seen[:, 2:] - corner
-        drawn = cv2.fillConvexPoly(np.zeros_like(mask), cv2.convexHull(np.round(pixels * 16).astype(np.int32)), 1, shift=4)
-        shared = cv2.countNonZero(drawn & mask)
-        result.append(shared / max(area + cv2.countNonZero(drawn) - shared, 1))
+    corners, result = _box(*numbers).corners, []
+    for view in views:
+        mask, area = view[:2]
+        drawn = draw(corners, view)
+        inside = cv2.countNonZero(drawn & mask)
+        empty, sticks_out = cv2.countNonZero(drawn) - inside, area - inside
+        result.append(inside / max(inside + empty + STICKING_OUT * sticks_out, 1))
     return np.array(result)
 
 
-def _score(numbers, views, shape) -> float:
-    """Average overlap. With four or more cameras the worst is left out: it may follow the wrong thing."""
+def _score(numbers, views) -> float:
+    """Average over the cameras. With four or more cameras the worst is left out: it may follow the wrong thing."""
     if min(numbers[3:]) < 0.005:
         return 0.0
-    overlaps = np.sort(_overlaps(numbers, views, shape))
-    return float(overlaps[1 if len(overlaps) >= 4 else 0 :].mean())
+    scores = np.sort(_wraps(numbers, views))
+    return float(scores[1 if len(scores) >= 4 else 0 :].mean())
 
 
 def _start(masks, camera_matrices, table_from_cameras) -> np.ndarray:
@@ -170,17 +178,17 @@ def _start(masks, camera_matrices, table_from_cameras) -> np.ndarray:
     return pairs[int(np.argmin(misses))]
 
 
-def _climb(numbers, step: float, views, shape) -> tuple[float, np.ndarray]:
-    """Change one number at a time as long as the overlap grows, then try smaller changes."""
-    steps = step * np.array([1, 1, 10, 1, 1, 1])  # metres, except the third: radians
-    score = _score(numbers, views, shape)
+def climb(numbers, step: float, score_of, scale=(1, 1, 10, 1, 1, 1)) -> tuple[float, np.ndarray]:
+    """Change one number at a time as long as the score grows, then try smaller changes."""
+    steps = step * np.array(scale, dtype=float)  # metres, except the third: radians
+    score = score_of(numbers)
     while steps[0] > 0.0004:
         before = score
         for i in range(6):
             for sign in (1, -1):
                 trial = numbers.copy()
                 trial[i] += sign * steps[i]
-                new = _score(trial, views, shape)
+                new = score_of(trial)
                 if new > score:
                     numbers, score = trial, new
                     break
@@ -190,26 +198,19 @@ def _climb(numbers, step: float, views, shape) -> tuple[float, np.ndarray]:
 
 
 def box_from_outlines(masks, camera_matrices, table_from_cameras) -> Box:
-    """The box standing on the table around the shape whose outline best matches the object's in every camera.
+    """The box standing on the table that wraps the object as tightly as possible in every camera.
 
     Overlapping the views' cones instead would give a shape that is too big, because it keeps all
     the space that no camera can rule out.
     """
-    masks = [_main_part(mask) for mask in masks]
+    masks = [main_part(mask) for mask in masks]
     used = [i for i, mask in enumerate(masks) if mask.any()]
     masks, matrices, places = ([group[i] for i in used] for group in (masks, camera_matrices, table_from_cameras))
     if len(masks) < 2:
         raise ValueError("at least two cameras must see the object")
-    views = []
-    for mask, matrix, place in zip(masks, matrices, places, strict=True):
-        rows, columns = np.flatnonzero(mask.any(1)), np.flatnonzero(mask.any(0))
-        margin = max(np.ptp(rows), np.ptp(columns)) // 2 + 10
-        top, left = max(rows[0] - margin, 0), max(columns[0] - margin, 0)
-        part = np.ascontiguousarray(mask[top : rows[-1] + margin, left : columns[-1] + margin])
-        views.append((part, cv2.countNonZero(part), matrix @ invert(place)[:3], np.array([left, top])))
+    views = [cropped(*view) for view in zip(masks, matrices, places, strict=True)]
     x, y, z = _start(masks, matrices, places)
 
     guesses = [np.array([x, y, turn, 0.08, 0.08, max(2 * z, 0.03)]) for turn in np.radians([0, 22.5, 45, 67.5])]
-    boxes = sorted((_climb(guess, 0.02, views, SHAPES[0]) for guess in guesses), key=lambda fit: -fit[0])
-    fits = boxes[:1] + [_climb(numbers, 0.01, views, shape) for shape in SHAPES[1:] for _, numbers in boxes[:2]]
-    return _box(*max(fits, key=lambda fit: fit[0])[1])
+    fits = [climb(guess, 0.02, lambda numbers: _score(numbers, views)) for guess in guesses]
+    return _box(*max(fits, key=lambda found: found[0])[1])

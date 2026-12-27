@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 
 from hdr.kinematics.transforms import invert, make_transform, rot_z
-from hdr.vision.fit_box import SHAPES, box_from_outlines, box_from_points, smooth_depth
+from hdr.vision.fit_box import CORNERS, box_from_outlines, box_from_points, smooth_depth
 
 SIZES = np.array([0.17, 0.09, 0.05])  # a carton lying on its side
 CENTRE = np.array([0.5, 0.1, 0.025])
@@ -58,7 +58,7 @@ def test_smoothing_drops_pixels_that_read_the_background():
     np.testing.assert_allclose(smooth[good], 0.5)
 
 
-def views(shape, count=3):
+def views(count=3, solid=CORNERS):
     masks, places = [], []
     for angle in np.linspace(0, 1.4 * np.pi, count):
         eye = CENTRE + 0.8 * np.array([np.cos(angle) * 0.8, np.sin(angle) * 0.8, 0.6])
@@ -66,19 +66,26 @@ def views(shape, count=3):
         x = np.cross(z, [0, 0, 1.0])
         x /= np.linalg.norm(x)
         places.append(make_transform(np.column_stack([x, np.cross(z, x), z]), eye))
-        points = (shape * SIZES) @ rot_z(TURN).T + CENTRE
+        points = (solid * SIZES) @ rot_z(TURN).T + CENTRE
         seen = (points @ invert(places[-1])[:3, :3].T + invert(places[-1])[:3, 3]) @ MATRIX.T
         hull = cv2.convexHull(np.round(seen[:, :2] / seen[:, 2:]).astype(np.int32))
         masks.append(cv2.fillConvexPoly(np.zeros((480, 640), np.uint8), hull, 1).astype(bool))
     return masks, [MATRIX] * count, places
 
 
-@pytest.mark.parametrize("shape", [0, 2], ids=["box", "round, lying"])
-def test_box_from_outlines(shape):
-    check(box_from_outlines(*views(SHAPES[shape])), 3, 3)
+def test_box_from_outlines():
+    check(box_from_outlines(*views()), 3, 3)
+
+
+def test_a_round_object_does_not_stick_out_much():
+    around = np.linspace(0, 2 * np.pi, 40)
+    can = np.concatenate([np.column_stack([np.cos(around) / 2, np.sin(around) / 2, np.full(40, end)]) for end in (-0.5, 0.5)])
+    box = box_from_outlines(*views(solid=can))
+    assert (box.sizes > SIZES - 0.012).all()
+    np.testing.assert_allclose(box.centre, CENTRE, atol=0.004)
 
 
 def test_a_camera_following_the_wrong_thing_is_outvoted():
-    masks, matrices, places = views(SHAPES[0], count=4)
+    masks, matrices, places = views(count=4)
     masks[2] = np.roll(masks[2], (40, 120), (0, 1))
     check(box_from_outlines(masks, matrices, places), 3, 3)

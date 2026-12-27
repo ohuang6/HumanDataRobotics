@@ -76,10 +76,19 @@ def camera_poses(folder: Path, root: Path = DEXYCB) -> dict[str, np.ndarray]:
     return {"main": table_from_main} | {name: table_from_main @ pose for name, pose in from_main.items()}
 
 
+def picked_poses(folder: Path, root: Path = DEXYCB) -> np.ndarray:
+    """The answer key: (frames, 4, 4) pose of the object that gets picked up, in the table frame."""
+    with np.load(folder / "pose.npz") as poses:
+        tracked = poses["pose_y"][:, _read_yaml(folder / "meta.yml")["ycb_grasp_ind"]].astype(float)
+    object_in_main = np.tile(np.eye(4), (len(tracked), 1, 1))
+    object_in_main[:, :3, :3], object_in_main[:, :3, 3] = _rotations(tracked[:, :4]), tracked[:, 4:]
+    return camera_poses(folder, root)["main"] @ object_in_main
+
+
 def load_clip(folder: Path, root: Path = DEXYCB) -> Clip:
     meta = _read_yaml(folder / "meta.yml")
     poses = camera_poses(folder, root)
-    table_from_camera, table_from_main = poses[CAMERA], poses["main"]
+    table_from_camera = poses[CAMERA]
 
     def joints(frame: int) -> np.ndarray:
         with np.load(folder / CAMERA / f"labels_{frame:06d}.npz") as labels:
@@ -90,11 +99,7 @@ def load_clip(folder: Path, root: Path = DEXYCB) -> Clip:
     hand[hand[:, 0, 0] == -1] = np.nan  # DexYCB's mark for "no hand in view"
     hand = hand @ table_from_camera[:3, :3].T + table_from_camera[:3, 3]
 
-    with np.load(folder / "pose.npz") as poses:
-        tracked = poses["pose_y"][:, meta["ycb_grasp_ind"]].astype(float)
-    object_in_main = np.tile(np.eye(4), (len(tracked), 1, 1))
-    object_in_main[:, :3, :3], object_in_main[:, :3, 3] = _rotations(tracked[:, :4]), tracked[:, 4:]
-    return Clip(folder.name, hand, table_from_main @ object_in_main)
+    return Clip(folder.name, hand, picked_poses(folder, root))
 
 
 OBJECTS = (  # DexYCB's objects, numbered from 1
