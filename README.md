@@ -26,6 +26,7 @@ The idea is that we want to see if we can allow robots to learn from the most ba
 .venv/bin/python scripts/find_picked_objects.py  # outline whatever people pick up: no names, no labels
 .venv/bin/python scripts/follow_picked_objects.py # wrap each one in a box and follow it through the lift
 .venv/bin/python scripts/copy_picked_objects.py   # count which of those pickups the robot can copy
+.venv/bin/python scripts/train_any_object.py      # train on those, and test on objects it has never seen
 .venv/bin/mjpython scripts/try_can.py             # move the can yourself, press Enter, and watch the policy try
 .venv/bin/python scripts/train_can_policy.py     # learn the soup can from human clips and test it in new places
 .venv/bin/python scripts/train_state_policy.py   # train and test the state → action policy on the ball

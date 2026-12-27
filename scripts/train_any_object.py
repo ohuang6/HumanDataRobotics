@@ -1,0 +1,95 @@
+"""Train one policy on people picking up different objects, then test it on objects it has never seen.
+
+    .venv/bin/python scripts/train_any_object.py
+    .venv/bin/python scripts/train_any_object.py --hold-out "banana" "tuna can"   # test on other objects
+
+Run follow_picked_objects.py first. Every object is a plain box in the simulator, which also tells
+the robot where the box is. The names are only used to choose which objects to hold out.
+"""
+
+import argparse
+import dataclasses
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from hdr.data.dexycb import DEXYCB, picked_object
+from hdr.learn.any_object import Lesson, make_lesson, practice, try_pickup
+from hdr.learn.can import AHEAD, HORIZON
+from hdr.learn.state import BOX_STATE_SIZE, StatePolicy, train
+from hdr.sim.scene import REPO_ROOT
+from hdr.vision.picked import PICKUPS, load_pickup
+
+WORKERS = 4
+HELD_OUT = ("sugar box", "potted meat can", "marker")
+SAVED = REPO_ROOT / "data/policies/any_object.pt"
+
+
+def study(folder: Path) -> tuple[str, Lesson | None]:
+    return picked_object(folder)[1], make_lesson(*load_pickup(folder))
+
+
+def fit(job) -> dict:
+    lessons, seed = job
+    torch.set_num_threads(1)
+    return train([lesson.motion for lesson in lessons], AHEAD, nudges=20, steps=5000, seed=seed).state_dict()
+
+
+def _policy(weights) -> StatePolicy:
+    torch.set_num_threads(1)
+    policy = StatePolicy(size=BOX_STATE_SIZE)
+    policy.load_state_dict(weights)
+    return policy.eval()
+
+
+def works(job) -> bool:
+    weights, lesson = job
+    return practice(_policy(weights), lesson.start)
+
+
+def attempt(job) -> str:
+    weights, starts, lesson, number = job
+    return try_pickup(_policy(weights), starts, lesson.start, number)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--tries", type=int, default=6, help="attempts at each pickup's box")
+    parser.add_argument("--seeds", type=int, default=1, help="how many times to train")
+    parser.add_argument("--hold-out", nargs="+", default=HELD_OUT, metavar="NAME", help="objects to test on but not learn from")
+    parser.add_argument("--out", type=Path, default=SAVED)
+    args = parser.parse_args()
+
+    folders = [f.parent for f in sorted(DEXYCB.glob("*-subject-*/*/meta.yml")) if (PICKUPS / f"{f.parent.name}.npz").exists()]
+    if not folders:
+        parser.error("no pickups found in data/pickups. Is the SSD plugged in?")
+    with ProcessPoolExecutor(WORKERS) as pool:
+        lessons = [(name, lesson) for name, lesson in pool.map(study, folders, chunksize=4) if lesson]
+        known = [lesson for name, lesson in lessons if name not in args.hold_out]
+        print(f"learning from {len(known)} pickups of {len({n for n, _ in lessons} - set(args.hold_out))} objects", flush=True)
+
+        policies = []
+        for seed, weights in enumerate(pool.map(fit, [(known, seed) for seed in range(args.seeds)])):
+            good = list(pool.map(works, [(weights, lesson) for lesson in known]))
+            starts = [lesson.start for lesson, ok in zip(known, good, strict=True) if ok]
+            print(f"training run {seed}: {len(starts)} starts worked in practice", flush=True)
+            policies.append((weights, starts))
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        weights, starts = policies[0]
+        torch.save({"weights": weights, "starts": [dataclasses.asdict(s) for s in starts], "horizon": HORIZON}, args.out)
+
+        jobs = [(w, s, lesson, i) for w, s in policies for _, lesson in lessons for i in range(args.tries)]
+        results = np.array(list(pool.map(attempt, jobs, chunksize=4))).reshape(len(policies), len(lessons), args.tries)
+
+    names = np.array([name for name, _ in lessons])
+    print("\nPickups with the box in new places, told where it is by the simulator")
+    for title, objects in (
+        ("Objects it learned from", sorted(set(names) - set(args.hold_out))),
+        ("Objects it has never seen", [n for n in args.hold_out if n in names]),
+    ):
+        for name in (*objects, None):
+            got = results[:, np.isin(names, objects) if name is None else names == name]
+            clean, knocked = (got == "clean").sum(), (got == "knocked").sum()
+            print(f"  {name or title:26s} {clean} clean + {knocked} after knocking it = {clean + knocked} of {got.size}")

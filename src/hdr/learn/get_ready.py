@@ -65,15 +65,15 @@ class ReadyController:
     If no clip gives a pose the arm can get to, the policy starts from where the robot is.
     """
 
-    def __init__(self, model: mujoco.MjModel, data: mujoco.MjData, policy, horizon: float, find_object, starts):
+    def __init__(self, model: mujoco.MjModel, data: mujoco.MjData, policy, horizon: float, find_object, starts, plan=plan_to_start):
         self.model, self.policy, self.horizon, self.find_object, self.starts = model, policy, horizon, find_object, starts
-        self.path = self.driver = None
+        self.plan, self.path, self.driver = plan, None, None
         self.began = data.time
 
     def update(self, data: mujoco.MjData) -> None:
         if self.path is None:
             mujoco.mj_forward(self.model, data)
-            self.path = plan_to_start(data.ctrl[:7].copy(), self.starts, *self.find_object(data)) or []
+            self.path = self.plan(data.ctrl[:7].copy(), self.starts, *self.find_object(data)) or []
         if self.driver is None and data.time - self.began >= len(self.path) * CONTROL_PERIOD:
             self.driver = StateController(self.model, data, self.policy, self.horizon, self.find_object)
         if self.driver:

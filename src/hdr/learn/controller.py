@@ -89,7 +89,8 @@ class StateController(_Controller):
     """Version 2. The policy gets the state: where the gripper and the object are.
 
     The gripper's part comes from the joint angles. `find_object(data)` returns the object's
-    position and axis: from the wrist camera with `hdr.vision.live.CanFinder`, or from the simulator.
+    position and axis, and for a box its short side and sizes too: from the wrist camera with
+    `hdr.vision.live.CanFinder`, or from the simulator.
     """
 
     def __init__(self, model: mujoco.MjModel, data: mujoco.MjData, policy: StatePolicy, horizon: float, find_object):
@@ -98,10 +99,9 @@ class StateController(_Controller):
 
     def decide(self, data: mujoco.MjData) -> tuple[np.ndarray, float]:
         sensed = body_readings(self.model, data)
-        position, axis = self.find_object(data)
         gripper = forward_kinematics(sensed["joint_angles"])
         held = sensed["grip_force"] > HOLDING_FORCE
-        state = state_now(gripper, sensed["finger_positions"].sum(), held, position, axis)
+        state = state_now(gripper, sensed["finger_positions"].sum(), held, *self.find_object(data))
         with torch.inference_mode():
             action = self.policy.act(torch.as_tensor(state, dtype=torch.float32)[None])[0].double().numpy()
         return apply_state_action(_near(gripper, self.target), action)
