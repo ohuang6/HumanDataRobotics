@@ -97,6 +97,20 @@ def load_clip(folder: Path, root: Path = DEXYCB) -> Clip:
     return Clip(folder.name, hand, table_from_main @ object_in_main)
 
 
+OBJECTS = (  # DexYCB's objects, numbered from 1
+    "master chef can, cracker box, sugar box, tomato soup can, mustard bottle, tuna can, pudding box, "
+    "gelatin box, potted meat can, banana, pitcher, bleach bottle, bowl, mug, power drill, wood block, "
+    "scissors, marker, large clamp, extra large clamp, foam brick"
+).split(", ")
+
+
+def picked_object(folder: Path) -> tuple[int, str]:
+    """The answer key: number and name of the object that gets picked up."""
+    meta = _read_yaml(folder / "meta.yml")
+    number = meta["ycb_ids"][meta["ycb_grasp_ind"]]
+    return number, OBJECTS[number - 1]
+
+
 def model_points(name: str = "005_tomato_soup_can", root: Path = DEXYCB) -> np.ndarray:
     """Surface points of an object's scanned model, in the object's own frame."""
     return np.loadtxt(root / "models" / name / "points.xyz")
