@@ -18,6 +18,19 @@ def pose_error(T_now: np.ndarray, T_target: np.ndarray) -> np.ndarray:
     return np.concatenate([move, turn])
 
 
+def _step(q: np.ndarray, error: np.ndarray) -> np.ndarray:
+    """Joint angles a little closer to removing the error."""
+    J = jacobian(q)
+    # Damped least squares: solve J @ dq = error, without huge steps near singularities
+    dq = J.T @ np.linalg.solve(J @ J.T + DAMPING**2 * np.eye(6), error)
+    # 7 joints, 6 numbers to match: one spare motion leaves the gripper still ("swing the
+    # elbow"). Use it to drift towards home, away from the joint limits.
+    leaves_gripper_still = np.eye(7) - np.linalg.pinv(J) @ J
+    dq += leaves_gripper_still @ (POSTURE_GAIN * (HOME_ARM_QPOS - q))
+    dq *= min(1.0, MAX_STEP / max(np.abs(dq).max(), 1e-12))
+    return np.clip(q + dq, JOINT_LOW, JOINT_HIGH)
+
+
 def solve_ik(T_target, q_start, max_iterations=100, position_tol=1e-4, rotation_tol=1e-3) -> np.ndarray | None:
     """Joint angles that put the tool point at `T_target`, or None if none were found.
 
@@ -29,15 +42,25 @@ def solve_ik(T_target, q_start, max_iterations=100, position_tol=1e-4, rotation_
         error = pose_error(forward_kinematics(q), T_target)
         if np.linalg.norm(error[:3]) < position_tol and np.linalg.norm(error[3:]) < rotation_tol:
             return q
-
-        J = jacobian(q)
-        # Damped least squares: solve J @ dq = error, without huge steps near singularities
-        dq = J.T @ np.linalg.solve(J @ J.T + DAMPING**2 * np.eye(6), error)
-        # 7 joints, 6 numbers to match: one spare motion leaves the gripper still ("swing the
-        # elbow"). Use it to drift towards home, away from the joint limits.
-        leaves_gripper_still = np.eye(7) - np.linalg.pinv(J) @ J
-        dq += leaves_gripper_still @ (POSTURE_GAIN * (HOME_ARM_QPOS - q))
-
-        dq *= min(1.0, MAX_STEP / max(np.abs(dq).max(), 1e-12))
-        q = np.clip(q + dq, JOINT_LOW, JOINT_HIGH)
+        q = _step(q, error)
     return None
+
+
+def closest_ik(T_target, q_start, max_change: float, iterations=60) -> np.ndarray:
+    """Joint angles that get as near to `T_target` as we can find, for when it may be out of reach.
+
+    No joint moves more than `max_change` radians. Being 1 radian off counts as much as 10 cm.
+    """
+    q_start = np.asarray(q_start, dtype=float)
+    q = best = q_start
+    smallest = np.inf
+    for _ in range(iterations):
+        error = pose_error(forward_kinematics(q), T_target)
+        size = np.linalg.norm(error[:3]) + 0.1 * np.linalg.norm(error[3:])
+        if size < smallest:
+            smallest, best = size, q
+        if size < 2e-4:
+            break
+        q = _step(q, error)
+    change = best - q_start
+    return q_start + change * min(1.0, max_change / max(np.abs(change).max(), 1e-12))

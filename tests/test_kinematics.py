@@ -2,7 +2,7 @@ import mujoco
 import numpy as np
 import pytest
 
-from hdr.kinematics.inverse import solve_ik
+from hdr.kinematics.inverse import closest_ik, solve_ik
 from hdr.kinematics.panda import FRAMES, JOINT_HIGH, JOINT_LOW, all_frames, forward_kinematics, jacobian
 from hdr.kinematics.transforms import (
     invert,
@@ -94,3 +94,15 @@ def test_ik_reaches_poses_and_respects_limits():
 
 def test_ik_reports_unreachable():
     assert solve_ik(make_transform(rot_x(np.pi), (1.5, 0, 0.2)), HOME_ARM_QPOS) is None
+
+
+def test_closest_ik_goes_as_far_as_it_can():
+    far = make_transform(rot_x(np.pi), (1.5, 0, 0.3))  # beyond the arm's reach
+    q = HOME_ARM_QPOS
+    for _ in range(20):
+        after = closest_ik(far, q, max_change=0.3)
+        assert np.abs(after - q).max() <= 0.3 + 1e-9
+        q = after
+    assert np.linalg.norm(forward_kinematics(q)[:3, 3] - far[:3, 3]) < 0.85  # home is 0.97 m away
+    near = forward_kinematics(HOME_ARM_QPOS + 0.1)
+    np.testing.assert_allclose(forward_kinematics(closest_ik(near, HOME_ARM_QPOS, 1.0)), near, atol=1e-3)

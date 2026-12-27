@@ -3,8 +3,8 @@
 import torch
 from torch import nn
 
-from hdr.data.demos import IMAGE_HEIGHT, IMAGE_WIDTH
 from hdr.data.labels import ACTION_NAMES
+from hdr.sim.sensors import IMAGE_HEIGHT, IMAGE_WIDTH
 
 
 class WristPolicy(nn.Module):

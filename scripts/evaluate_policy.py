@@ -13,10 +13,10 @@ import mujoco
 import numpy as np
 import torch
 
-from hdr.data.demos import IMAGE_HEIGHT, IMAGE_WIDTH
 from hdr.learn.controller import HeldCheck, PolicyController, load_policy
 from hdr.motion.pickup import ball_position, place_ball, random_ball_xy
 from hdr.sim.scene import REPO_ROOT, build_model, reset
+from hdr.sim.sensors import IMAGE_HEIGHT, IMAGE_WIDTH
 
 TIME_LIMIT = 10.0  # seconds; the expert takes about 5
 

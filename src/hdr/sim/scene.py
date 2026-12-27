@@ -16,6 +16,15 @@ import mujoco
 import numpy as np
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def find_data(name: str) -> Path:
+    """A file or folder in data/, or its copy in data_copy/ when the SSD with data/ is not connected."""
+    original = REPO_ROOT / "data" / name
+    return original if original.exists() else REPO_ROOT / "data_copy" / name
+
+
+CAN_SCAN = find_data("dexycb/models/005_tomato_soup_can")  # optional: makes the can look real
 PANDA_XML = REPO_ROOT / "third_party/mujoco_menagerie/franka_emika_panda/panda.xml"
 
 ARM_JOINTS = [f"joint{i}" for i in range(1, 8)]
@@ -38,6 +47,12 @@ HAND_TO_TCP = 0.1034
 BOX = mujoco.mjtGeom.mjGEOM_BOX
 CYLINDER = mujoco.mjtGeom.mjGEOM_CYLINDER
 SPHERE = mujoco.mjtGeom.mjGEOM_SPHERE
+
+
+# The wrist camera, seen from the hand: where it is, and the point it looks at.
+CAMERA_EYE = np.array([0.075, 0.0, 0.035])
+CAMERA_AIM = np.array([0.0, 0.0, HAND_TO_TCP + 0.08])
+CAMERA_FOVY = 75  # degrees, top to bottom
 
 
 @dataclass(frozen=True)
@@ -176,8 +191,7 @@ def _add_tool_point_and_cameras(spec: mujoco.MjSpec) -> None:
     # Wrist camera, bolted to the front of the hand and tilted towards the fingertips. The tilt
     # and the wide view keep a ball in the picture from the home pose right up to the grasp.
     # Cosmetic housing only: it does not collide and has no mass.
-    eye = np.array([0.075, 0.0, 0.035])
-    aim = np.array([0.0, 0.0, HAND_TO_TCP + 0.08])
+    eye, aim = CAMERA_EYE, CAMERA_AIM
     quat = look_at(eye, aim, up=(1, 0, 0))
     hand.add_geom(
         name="wrist_camera_housing",
@@ -191,7 +205,7 @@ def _add_tool_point_and_cameras(spec: mujoco.MjSpec) -> None:
         mass=0,
         group=2,
     )
-    hand.add_camera(name="wrist", pos=eye, quat=quat, fovy=75)
+    hand.add_camera(name="wrist", pos=eye, quat=quat, fovy=CAMERA_FOVY)
 
     eye = [1.55, -1.05, 0.95]
     spec.worldbody.add_camera(name="third_person", pos=eye, quat=look_at(eye, [0.30, 0.0, 0.30]), fovy=45)
@@ -219,6 +233,28 @@ def _add_item(spec: mujoco.MjSpec, item: Item) -> None:
         )
 
 
+def _dress_can(spec: mujoco.MjSpec) -> None:
+    """Cover the plain can with a scan of a real one. Looks only: contacts still use the cylinder."""
+    points = np.loadtxt(CAN_SCAN / "points.xyz")
+    spec.add_mesh(name="can_scan", file=str(CAN_SCAN / "textured_simple.obj"), inertia=mujoco.mjtMeshInertia.mjMESH_INERTIA_SHELL)
+    spec.add_texture(name="can_label", type=mujoco.mjtTexture.mjTEXTURE_2D, file=str(CAN_SCAN / "texture_map.png"))
+    material = spec.add_material(name="can_label")
+    material.textures[mujoco.mjtTextureRole.mjTEXROLE_RGB] = "can_label"
+    plain = spec.geom("can_0")
+    plain.group = 3  # hidden
+    spec.body("can").add_geom(
+        name="can_look",
+        type=mujoco.mjtGeom.mjGEOM_MESH,
+        meshname="can_scan",
+        material="can_label",
+        pos=plain.pos - (points.min(0) + points.max(0)) / 2,
+        contype=0,
+        conaffinity=0,
+        mass=0,
+        group=2,
+    )
+
+
 def build_model(items: tuple[Item, ...] = ITEMS) -> mujoco.MjModel:
     """Build the scene. Keyframe "home" has the arm at rest and every item in place."""
     if not PANDA_XML.exists():
@@ -235,6 +271,8 @@ def build_model(items: tuple[Item, ...] = ITEMS) -> mujoco.MjModel:
     _add_tool_point_and_cameras(spec)
     for item in items:
         _add_item(spec, item)
+    if CAN_SCAN.exists() and any(item.name == "can" for item in items):
+        _dress_can(spec)
 
     home = spec.key("home")
     item_qpos = [[*i.xy, 0, np.cos(i.yaw / 2), 0, 0, np.sin(i.yaw / 2)] for i in items]

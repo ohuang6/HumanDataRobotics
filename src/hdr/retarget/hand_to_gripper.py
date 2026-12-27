@@ -10,10 +10,10 @@ import numpy as np
 
 from hdr.data.dexycb import FRAMES_PER_SECOND, INDEX_TIP, MIDDLE_TIP, THUMB_TIP, WRIST, Clip
 from hdr.kinematics.transforms import make_transform
+from hdr.learn.state import SQUEEZE, Motion, make_states
 from hdr.sim.scene import FINGER_OPEN
 
 MAX_OPENING = 2 * FINGER_OPEN
-SQUEEZE = 0.015  # metres to close beyond the object's width, so the jaws press on it
 FINGERTIP_DEPTH = 0.004  # metres from a labelled fingertip to the skin, roughly
 SMOOTHING = 2.0  # frames; evens out small jumps in the hand labels
 LIFTED = 0.005  # metres the object must rise to count as moving
@@ -27,7 +27,9 @@ ROBOT_FROM_TABLE = make_transform(np.array([[0, -1, 0], [1, 0, 0], [0, 0, 1]], d
 class GripperMotion:
     times: np.ndarray  # seconds, from the first frame that shows the hand
     poses: np.ndarray  # (frames, 4, 4) gripper pose in the robot's base frame
-    openings: np.ndarray  # metres between the jaws
+    openings: np.ndarray  # metres between the jaws, to command: the widths, but tighter while holding, to press
+    widths: np.ndarray  # metres between the jaws, as a state: the object's own width while holding it
+    object_poses: np.ndarray  # (frames, 4, 4) the same stand-in cylinder as object_start, over time
     object_start: np.ndarray  # 4x4 pose of a cylinder standing in for the can: origin mid-can, z along it
     object_heights: np.ndarray  # metres the real object has risen, per frame
     grasp_frame: int  # the last frame before the object leaves the table
@@ -79,7 +81,9 @@ def retarget(clip: Clip, points: np.ndarray, point_down: bool = True) -> Gripper
     # is wide. While holding, that extra distance shows; take it off everywhere.
     grasp = int(np.argmax(heights > LIFTED)) - 1
     holding_gap = np.median(gap[grasp + 5 :])
-    openings = np.clip(gap - holding_gap + width - SQUEEZE, 0, MAX_OPENING)
+    widths = np.clip(gap - holding_gap + width, 0, MAX_OPENING)
+    # Tighter only once it is held. Tighter on the way in, and the jaws hit the object
+    openings = np.clip(widths - SQUEEZE * (np.arange(len(widths)) >= grasp), 0, MAX_OPENING)
 
     poses = []
     for i in range(len(hand)):
@@ -89,4 +93,27 @@ def retarget(clip: Clip, points: np.ndarray, point_down: bool = True) -> Gripper
     # The gripper is the same after half a turn. Pick the version nearest to the home pose.
     if poses[grasp, 1, 1] > 0:
         poses = poses @ np.diag([-1.0, -1, 1, 1])
-    return GripperMotion(np.arange(len(hand)) / FRAMES_PER_SECOND, poses, openings, objects[0], heights, grasp, first, holding_gap - 2 * FINGERTIP_DEPTH)
+    return GripperMotion(
+        times=np.arange(len(hand)) / FRAMES_PER_SECOND,
+        poses=poses,
+        openings=openings,
+        widths=widths,
+        object_poses=objects[first:],
+        object_start=objects[0],
+        object_heights=heights,
+        grasp_frame=grasp,
+        first_frame=first,
+        grasp_width=holding_gap - 2 * FINGERTIP_DEPTH,
+    )
+
+
+def is_held(motion: GripperMotion) -> np.ndarray:
+    """(frames,) True from when the object is about to leave the table."""
+    return np.arange(len(motion.poses)) >= motion.grasp_frame
+
+
+def as_states(motion: GripperMotion) -> np.ndarray:
+    """(frames, 12) The pickup as the policy's states; see hdr/learn/state.py."""
+    return make_states(
+        Motion(motion.poses, motion.widths, motion.object_poses[:, :3, 3], motion.object_poses[:, :3, 2], is_held(motion))
+    )

@@ -4,9 +4,10 @@ import mujoco
 import numpy as np
 import pytest
 
-from hdr.data.demos import IMAGE_HEIGHT, IMAGE_WIDTH, LOG_PERIOD, record_demo
+from hdr.data.demos import LOG_PERIOD, record_demo
 from hdr.motion.pickup import BALL_AREA, PickupExpert, ball_is_lifted, place_ball, random_ball_xy
 from hdr.sim.scene import FINGER_CLOSED, FINGER_OPEN, build_model, reset
+from hdr.sim.sensors import IMAGE_HEIGHT, IMAGE_WIDTH
 
 
 @pytest.fixture(scope="module")

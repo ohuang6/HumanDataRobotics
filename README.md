@@ -21,8 +21,14 @@ The idea is that we want to see if we can allow robots to learn from the most ba
 .venv/bin/python scripts/train_policy.py      # train the wrist-camera policy
 .venv/bin/python scripts/evaluate_policy.py   # count its pickups from 100 new places
 .venv/bin/mjpython scripts/view_scene.py --policy   # place the ball yourself, press Enter, watch it try
+.venv/bin/mjpython scripts/view_scene.py --find-can   # the robot works out the state live from its own sensors
+.venv/bin/python scripts/reconstruct_clips.py    # hand and can in 3D from three videos, graded against the labels
+.venv/bin/mjpython scripts/try_can.py             # move the can yourself, press Enter, and watch the policy try
+.venv/bin/python scripts/train_can_policy.py     # learn the soup can from human clips and test it in new places
+.venv/bin/python scripts/train_state_policy.py   # train and test the state → action policy on the ball
 .venv/bin/python scripts/replay_human.py      # copy human soup can pickups (needs DexYCB in data/dexycb)
 .venv/bin/mjpython scripts/replay_human.py --watch   # watch them live
+.venv/bin/python scripts/score_hand_tracking.py   # track the hand from one camera and grade it
 .venv/bin/python -m pytest                      # run the checks
 ```
 

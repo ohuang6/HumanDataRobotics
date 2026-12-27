@@ -10,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 import yaml
+from PIL import Image
 
 from hdr.kinematics.transforms import invert
 from hdr.sim.scene import REPO_ROOT
@@ -62,13 +63,23 @@ def clips_of(object_id: int, root: Path = DEXYCB) -> list[Path]:
     return folders
 
 
-def load_clip(folder: Path, root: Path = DEXYCB) -> Clip:
+def camera_poses(folder: Path, root: Path = DEXYCB) -> dict[str, np.ndarray]:
+    """Where every camera was in a clip: 4x4 poses in the table frame, by serial number.
+
+    "main" is the camera that DexYCB gives the object poses in.
+    """
     meta = _read_yaml(folder / "meta.yml")
     extrinsics = _read_yaml(root / f"calibration/extrinsics_{meta['extrinsics']}/extrinsics.yml")["extrinsics"]
     # Each entry is the pose of a camera, or of the table marker, seen from the main camera
-    pose = {name: np.vstack([np.reshape(values, (3, 4)), [0, 0, 0, 1]]) for name, values in extrinsics.items()}
-    table_from_main = invert(pose["apriltag"])
-    table_from_camera = table_from_main @ pose[CAMERA]
+    from_main = {name: np.vstack([np.reshape(values, (3, 4)), [0, 0, 0, 1]]) for name, values in extrinsics.items()}
+    table_from_main = invert(from_main.pop("apriltag"))
+    return {"main": table_from_main} | {name: table_from_main @ pose for name, pose in from_main.items()}
+
+
+def load_clip(folder: Path, root: Path = DEXYCB) -> Clip:
+    meta = _read_yaml(folder / "meta.yml")
+    poses = camera_poses(folder, root)
+    table_from_camera, table_from_main = poses[CAMERA], poses["main"]
 
     def joints(frame: int) -> np.ndarray:
         with np.load(folder / CAMERA / f"labels_{frame:06d}.npz") as labels:
@@ -89,3 +100,27 @@ def load_clip(folder: Path, root: Path = DEXYCB) -> Clip:
 def model_points(name: str = "005_tomato_soup_can", root: Path = DEXYCB) -> np.ndarray:
     """Surface points of an object's scanned model, in the object's own frame."""
     return np.loadtxt(root / "models" / name / "points.xyz")
+
+
+def camera_matrix(camera: str, root: Path = DEXYCB) -> np.ndarray:
+    """Turns a point in the camera's frame into a pixel."""
+    color = _read_yaml(root / f"calibration/intrinsics/{camera}_640x480.yml")["color"]
+    return np.array([[color["fx"], 0, color["ppx"]], [0, color["fy"], color["ppy"]], [0, 0, 1]])
+
+
+def load_images(folder: Path, camera: str) -> list[np.ndarray]:
+    """One camera's pictures of a clip, in order."""
+    return [np.array(Image.open(path).convert("RGB")) for path in sorted((folder / camera).glob("color_*.jpg"))]
+
+
+def hand_labels(folder: Path, camera: str) -> tuple[np.ndarray, np.ndarray]:
+    """The answer key: labelled joints in this camera's frame and in pixels. NaN when out of view."""
+    joints, pixels = [], []
+    for path in sorted((folder / camera).glob("labels_*.npz")):
+        with np.load(path) as labels:
+            joints.append(labels["joint_3d"][0].astype(float))
+            pixels.append(labels["joint_2d"][0].astype(float))
+    joints, pixels = np.array(joints), np.array(pixels)
+    missing = joints[:, 0, 0] == -1
+    joints[missing], pixels[missing] = np.nan, np.nan
+    return joints, pixels

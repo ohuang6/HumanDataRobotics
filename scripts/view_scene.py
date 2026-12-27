@@ -4,40 +4,46 @@ macOS needs MuJoCo's own launcher:  .venv/bin/mjpython scripts/view_scene.py
 With --click, double-click a point and the gripper moves there.
 With --pickup, the scripted expert picks up the ball again and again, from random places.
 With --policy, you place the ball and the trained policy picks it up, using only the wrist camera.
+With --find-can, the robot works out the state live from its wrist camera and depth sensor. Double-click
+to move the gripper; the see-through green can is where the robot thinks the can is.
 With --forces, graph the forces on the gripper.
 """
 
 import argparse
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 
 import mujoco
 import mujoco.viewer
 import numpy as np
 
-from hdr.data.demos import IMAGE_HEIGHT, IMAGE_WIDTH
 from hdr.kinematics.panda import forward_kinematics
 from hdr.learn.controller import HeldCheck, PolicyController, load_policy
+from hdr.learn.state import state_now
 from hdr.motion.pickup import BALL_AREA, PickupExpert, ball_is_lifted, ball_position, place_ball, random_ball_xy
 from hdr.motion.reach import CONTROL_PERIOD, command_at, plan_reach
 from hdr.sim.force_graph import ForceGraph
-from hdr.sim.scene import ARM_JOINTS, FINGER_JOINTS, REPO_ROOT, TABLE_CENTER_X, TABLE_SIZE, build_model, reset
+from hdr.sim.scene import ALL_ITEMS, REPO_ROOT, TABLE_CENTER_X, TABLE_SIZE, build_model, reset
+from hdr.sim.sensors import HOLDING_FORCE, IMAGE_HEIGHT, IMAGE_WIDTH, body_readings
 
 ROBOT_BODIES = {f"link{i}" for i in range(8)} | {"hand", "left_finger", "right_finger"}
 READOUT_PERIOD = 0.1  # seconds between readout updates
 GRAPH_PERIOD = 0.05  # seconds between graph redraws
+LOOK_PERIOD = 0.5  # seconds between looks for the can; looking nonstop keeps the graphics chip fully busy
 FRAME_PERIOD = 1 / 60  # seconds between window updates
 ENTER_KEYS = {257, 335}  # main keyboard and number pad
 MAX_LAG = 0.2  # seconds the simulation may trail real time before we stop catching up
 
 
-def gripper_readout(data: mujoco.MjData) -> tuple[str, str, str]:
+def gripper_readout(model: mujoco.MjModel, data: mujoco.MjData) -> tuple[str, str, str]:
     """Labels and values for the on-screen box, and a one-line version for the terminal.
 
     The pose comes from our own matrix chain, fed with the arm's current joint angles.
     """
-    q = np.array([data.joint(name).qpos[0] for name in ARM_JOINTS])
-    opening = sum(data.joint(name).qpos[0] for name in FINGER_JOINTS)
+    sensed = body_readings(model, data)
+    q, opening = sensed["joint_angles"], sensed["finger_positions"].sum()
     T = forward_kinematics(q) + 0.0  # + 0.0 turns -0.0 into 0.0
 
     def fmt(values, spec):
@@ -52,11 +58,14 @@ def gripper_readout(data: mujoco.MjData) -> tuple[str, str, str]:
         ("reaches along", fmt(T[:3, 2], "+.2f")),
         ("jaws open along", fmt(T[:3, 1], "+.2f")),
         ("jaw opening", f"{opening * 100:.1f} cm"),
+        ("grip force", f"{sensed['grip_force']:.0f} N"),
         ("", ""),
         ("T base->tcp", fmt(T[0], "+.2f")),
         *[("", fmt(row, "+.2f")) for row in T[1:]],
         ("", ""),
-        *[(f"joint {i}", f"{angle:+.1f} deg") for i, angle in enumerate(np.degrees(q), start=1)],
+        *[(f"joint {i}", f"{angle:+.1f} deg {torque:+6.1f} Nm")
+            for i, (angle, torque) in enumerate(zip(np.degrees(q), sensed["joint_torques"], strict=True), start=1)
+        ],
     ]
     labels, values = ("\n".join(column) for column in zip(*rows, strict=True))
     line = f"x {x:+.3f}  y {y:+.3f}  z {z:+.3f} m | open {opening * 100:4.1f} cm | joints {fmt(np.degrees(q), '+6.1f')} deg"
@@ -230,6 +239,82 @@ class TryPolicy:
         scene.ngeom = 4
 
 
+class FindCan(ClickToMove):
+    """Click to move, while the robot keeps working out where the can is.
+
+    Each look takes about a third of a second, so it happens on the side and the window stays smooth.
+    """
+
+    def __init__(self, model, data, viewer):
+        from hdr.vision.live import CanFinder  # slow to load, so only when needed
+        from hdr.vision.object_masks import LiveMask
+
+        super().__init__(model, data, viewer)
+        self.radius, self.half_height = model.geom("can_0").size[:2]
+        self.finder = CanFinder(model, self.radius, 2 * self.half_height, LiveMask("a tomato soup can"), depth_noise=0.01)
+        self.worker, self.look, self.next_look = ThreadPoolExecutor(1), None, 0.0
+        self.rows = [("Looking for the can ...", "")]
+
+    def update(self) -> None:
+        super().update()
+        if self.look is not None and not self.look[0].done():
+            return
+        if self.look is not None:
+            self._show(*self.look)
+            self.look = None
+        if time.time() < self.next_look:
+            return
+        self.next_look = time.time() + LOOK_PERIOD
+        sensors = self.finder.read_sensors(self.data)
+        body = body_readings(self.model, self.data)
+        opening, held = body["finger_positions"].sum(), body["grip_force"] > HOLDING_FORCE
+        can = self.data.geom("can_0")
+        truth = can.xpos.copy(), can.xmat.reshape(3, 3)[:, 2].copy()  # only for showing the error
+        self.look = self.worker.submit(self.finder.locate, *sensors), sensors[2], opening, held, truth
+
+    def _show(self, answer, gripper, opening, held, truth) -> None:
+        try:
+            centre, axis = answer.result()
+        except ValueError as problem:
+            self.rows = [("Cannot find the can", str(problem))]
+            return
+        s = state_now(gripper, opening, held, centre, axis)
+
+        def fmt(values, scale=1.0, spec="+.2f"):
+            return " ".join(format(v * scale + 0.0, spec) for v in values)
+
+        tilt_error = np.degrees(np.arccos(min(1.0, abs(axis @ truth[1]))))
+        self.rows = [
+            ("STATE (from sensors)", ""),
+            ("can from gripper", fmt(s[:3], 100, "+.1f") + " cm"),
+            ("can's axis from gripper", fmt(s[3:6])),
+            ("up from gripper", fmt(s[6:9])),
+            ("gripper height", f"{s[9] * 100:.1f} cm"),
+            ("opening", f"{s[10] * 100:.1f} cm"),
+            ("held", "yes" if s[11] else "no"),
+            ("", ""),
+            ("Can in view", "yes" if self.finder.saw_it else "no, using the last known place"),
+            ("Error (simulator)", f"{np.linalg.norm(centre - truth[0]) * 1000:.0f} mm, {tilt_error:.0f} deg"),
+        ]
+        scene = self.viewer.user_scn
+        ghost = np.array([self.radius * 1.03, self.radius * 1.03, self.half_height * 1.03])
+        frame = self.finder.base_from_can[:3, :3]
+        if scene.ngeom == 0:  # nothing clicked yet: keep the first slot for the clicked point
+            mujoco.mjv_initGeom(scene.geoms[0], mujoco.mjtGeom.mjGEOM_SPHERE, np.zeros(3), np.zeros(3), np.eye(3).ravel(), np.zeros(4))
+        mujoco.mjv_initGeom(
+            scene.geoms[1], mujoco.mjtGeom.mjGEOM_CYLINDER, ghost, centre, frame.ravel(), np.array([0.2, 0.9, 0.3, 0.4])
+        )
+        scene.ngeom = 2
+
+    def _mark(self, point: np.ndarray, reachable: bool) -> None:
+        shown = self.viewer.user_scn.ngeom
+        super()._mark(point, reachable)
+        self.viewer.user_scn.ngeom = max(1, shown)
+
+    def help_text(self) -> tuple[str, str]:
+        return tuple("\n".join(column) for column in zip(*self.rows, strict=True))
+
+
 def set_up_pickup(model, data, ball_xy) -> None:
     """Arm at home, ball in place. The clock keeps running, or the viewer would rush to catch up."""
     now = data.time
@@ -245,10 +330,12 @@ mode = parser.add_mutually_exclusive_group()
 mode.add_argument("--click", action="store_true", help="double-click a point to send the gripper there")
 mode.add_argument("--pickup", action="store_true", help="watch the scripted expert pick up the ball")
 mode.add_argument("--policy", action="store_true", help="place the ball yourself and let the trained policy try")
+mode.add_argument("--find-can", action="store_true", help="see the state the robot works out from its own sensors")
 parser.add_argument("--forces", action="store_true", help="graph the forces on the gripper")
 args = parser.parse_args()
 
-model = build_model()
+can = next(item for item in ALL_ITEMS if item.name == "can")
+model = build_model((replace(can, xy=(0.5, 0.0)),)) if args.find_can else build_model()
 data = mujoco.MjData(model)
 reset(model, data)
 
@@ -270,6 +357,8 @@ with mujoco.viewer.launch_passive(model, data, key_callback=keys.append) as view
         controller = TryPolicy(
             model, data, viewer, keys, lambda data: PolicyController(model, data, renderer, policy, horizon)
         )
+    elif args.find_can:
+        controller = FindCan(model, data, viewer)
     force_graph = ForceGraph(model, data) if args.forces else None
     next_readout = next_graph = 0.0
     start = time.time()
@@ -287,10 +376,12 @@ with mujoco.viewer.launch_passive(model, data, key_callback=keys.append) as view
                 force_graph.record()
 
         if frame_start >= next_readout:
-            labels, values, line = gripper_readout(data)
+            labels, values, line = gripper_readout(model, data)
             texts = [(None, mujoco.mjtGridPos.mjGRID_TOPRIGHT, labels, values)]
-            if isinstance(controller, TryPolicy):
+            if isinstance(controller, TryPolicy | FindCan):
                 texts.append((None, mujoco.mjtGridPos.mjGRID_TOPLEFT, *controller.help_text()))
+            if isinstance(controller, FindCan):
+                line = " | ".join(" ".join(row) for row in (*controller.rows[1:2], *controller.rows[-2:])) or line
             viewer.set_texts(texts)
             print(f"\r{line}", end="", flush=True)
             next_readout = frame_start + READOUT_PERIOD

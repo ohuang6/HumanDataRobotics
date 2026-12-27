@@ -24,6 +24,8 @@ LIFTED_HEIGHT = 0.10  # metres the can must end up above where it started
 class Plan:
     commands: list[np.ndarray]  # 7 joints and a finger, one row per CONTROL_PERIOD
     frames: list[float]  # the clip's frame that each row copies
+    poses: np.ndarray  # the gripper poses it follows; the jaws may be swapped compared with the motion's
+    start: int  # the first of those poses that the robot goes to
 
 
 @dataclass(frozen=True)
@@ -87,7 +89,7 @@ def _plan_from(start: int, poses: np.ndarray, motion: GripperMotion) -> Plan | N
             commands.append(before + s * (after - before))
             frames.append(motion.first_frame + i - 1 + s)
         before = after
-    return Plan(commands, frames)
+    return Plan(commands, frames, poses, start)
 
 
 def build_scene(motion: GripperMotion) -> tuple[mujoco.MjModel, mujoco.MjData]:

@@ -8,6 +8,7 @@ dependencies = ["mujoco>=4.2,<5", "numpy", "pillow", "pyyaml"]
 [project.optional-dependencies]
 dev = ["pytest"]
 learn = ["torch"]
+vision = ["mediapipe", "torch", "torchvision", "transformers"]
 
 [build-system]
 requires = ["setuptools>=77"]

@@ -8,6 +8,7 @@ __pycache__/
 outputs/
 third_party/
 /data
+/data_copy/
 
 # Licensed hand model and model weights (this repo is public)
 mano*/
@@ -18,3 +19,4 @@ MANO*
 *.pth
 
 .DS_Store
+MUJOCO_LOG.TXT

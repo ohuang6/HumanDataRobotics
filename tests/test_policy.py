@@ -3,12 +3,13 @@ import numpy as np
 import pytest
 import torch
 
-from hdr.data.demos import IMAGE_HEIGHT, IMAGE_WIDTH, record_demo
+from hdr.data.demos import record_demo
 from hdr.data.labels import label_demo
 from hdr.learn.controller import HeldCheck, PolicyController, load_policy
 from hdr.learn.model import WristPolicy
 from hdr.motion.pickup import place_ball
 from hdr.sim.scene import build_model, reset
+from hdr.sim.sensors import IMAGE_HEIGHT, IMAGE_WIDTH
 
 
 @pytest.fixture(scope="module")
