@@ -15,11 +15,10 @@ import numpy as np
 from PIL import Image
 
 from hdr.data.dexycb import DEXYCB, camera_matrix, camera_poses, load_images, picked_object
-from hdr.sim.scene import REPO_ROOT
 from hdr.vision.find_grab import find_grab, hand_in_3d
+from hdr.vision.picked import HANDS, PICKED
 from hdr.vision.reconstruct import CAMERAS
 
-HANDS, PICKED = REPO_ROOT / "data/hands", REPO_ROOT / "data/picked"
 WORKERS = 4
 EMPTIED = 0.25  # an object is gone if at least this much of its old place looks different in every camera
 SAME = 0.7  # outlines that share this much (shared / either) count as the same thing

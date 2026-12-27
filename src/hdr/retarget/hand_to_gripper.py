@@ -11,9 +11,12 @@ import numpy as np
 from hdr.data.dexycb import FRAMES_PER_SECOND, INDEX_TIP, MIDDLE_TIP, THUMB_TIP, WRIST, Clip
 from hdr.kinematics.transforms import make_transform
 from hdr.learn.state import SQUEEZE, Motion, make_states
-from hdr.sim.scene import FINGER_OPEN
+from hdr.sim.scene import ALL_ITEMS, BOX, FINGER_OPEN, Item, Shape
 
 MAX_OPENING = 2 * FINGER_OPEN
+CAN = next(item for item in ALL_ITEMS if item.name == "can")
+DENSITY = 400.0  # kg per cubic metre of box, a guess: videos do not show weight
+LIGHTEST, HEAVIEST = 0.05, 0.5  # kg
 FINGERTIP_DEPTH = 0.004  # metres from a labelled fingertip to the skin, roughly
 SMOOTHING = 2.0  # frames; evens out small jumps in the hand labels
 LIFTED = 0.005  # metres the object must rise to count as moving
@@ -35,6 +38,8 @@ class GripperMotion:
     grasp_frame: int  # the last frame before the object leaves the table
     first_frame: int  # the clip's frame that these arrays start at
     grasp_width: float  # metres the object measures where the person held it
+    item: Item = CAN  # what to put in the simulator
+    sizes: np.ndarray | None = None  # the box's side lengths, longest first; None for the can
 
 
 def smooth(values: np.ndarray, width: float) -> np.ndarray:
@@ -53,11 +58,18 @@ def gripper_rotation(jaw_line: np.ndarray, reach: np.ndarray) -> np.ndarray:
     return np.column_stack([np.cross(y, z), y, z])
 
 
-def retarget(clip: Clip, points: np.ndarray, point_down: bool = True) -> GripperMotion:
-    """`points` is the object's scanned surface. With `point_down` the gripper always reaches
-    straight down, as it did in version 1. Otherwise it reaches the way the hand did."""
+def box_item(sizes) -> Item:
+    """A plain box to stand in for an object, with its middle as the origin."""
+    mass = float(np.clip(np.prod(sizes) * DENSITY, LIGHTEST, HEAVIEST))
+    shape = Shape(BOX, tuple(np.asarray(sizes) / 2), 0.0, (0.85, 0.55, 0.25))
+    return Item("box", mass, (0.5, 0.0), (shape,), float(min(sizes)))
+
+
+def retarget(clip: Clip, points: np.ndarray, point_down: bool = True, sizes=None) -> GripperMotion:
+    """`points` is the object's surface, or the corners of its box, in the object's own frame. With `point_down` the gripper always reaches
+    straight down, as it did in version 1. Otherwise it reaches the way the hand did. For any object but
+    the can, `sizes` gives the side lengths of its box."""
     centre = (points.min(0) + points.max(0)) / 2
-    width = np.ptp(points, axis=0)[:2].mean()
 
     seen = np.flatnonzero(~np.isnan(clip.hand[:, 0, 0]))
     first = seen[0]
@@ -79,9 +91,21 @@ def retarget(clip: Clip, points: np.ndarray, point_down: bool = True) -> Gripper
 
     # The labelled fingertips are inside the fingers, so they stay further apart than the object
     # is wide. While holding, that extra distance shows; take it off everywhere.
-    grasp = int(np.argmax(heights > LIFTED)) - 1
+    low = np.flatnonzero(heights[: np.argmax(heights) + 1] <= LIFTED)
+    if len(low) == 0:
+        raise ValueError(f"{clip.name}: the hand is not seen before the object moves")
+    grasp = int(low[-1])
+    if sizes is None:
+        width = np.ptp(points, axis=0)[:2].mean()  # people hold the can around its side
+    else:  # the jaws close across the side that lies most along the line between them
+        width = np.asarray(sizes)[np.abs(objects[first + grasp, :3, :3].T @ jaw_line[grasp]).argmax()]
     holding_gap = np.median(gap[grasp + 5 :])
     widths = np.clip(gap - holding_gap + width, 0, MAX_OPENING)
+    grasp_width = holding_gap - 2 * FINGERTIP_DEPTH
+    if sizes is not None:
+        # Fingers bend around an object on the way in. Stiff jaws would hit it, so they stay open
+        widths[:grasp] = MAX_OPENING
+        grasp_width = width  # how far the hand opened does not matter, only how wide the object is there
     # Tighter only once it is held. Tighter on the way in, and the jaws hit the object
     openings = np.clip(widths - SQUEEZE * (np.arange(len(widths)) >= grasp), 0, MAX_OPENING)
 
@@ -103,7 +127,9 @@ def retarget(clip: Clip, points: np.ndarray, point_down: bool = True) -> Gripper
         object_heights=heights,
         grasp_frame=grasp,
         first_frame=first,
-        grasp_width=holding_gap - 2 * FINGERTIP_DEPTH,
+        grasp_width=grasp_width,
+        item=CAN if sizes is None else box_item(sizes),
+        sizes=sizes,
     )
 
 
@@ -112,8 +138,14 @@ def is_held(motion: GripperMotion) -> np.ndarray:
     return np.arange(len(motion.poses)) >= motion.grasp_frame
 
 
+def as_demo(motion: GripperMotion, poses: np.ndarray | None = None) -> Motion:
+    """The pickup as a demo to learn from. `poses` replaces the gripper's, if the robot swapped its jaws."""
+    poses, objects = motion.poses if poses is None else poses, motion.object_poses
+    if motion.sizes is None:
+        return Motion(poses, motion.widths, objects[:, :3, 3], objects[:, :3, 2], is_held(motion))
+    return Motion(poses, motion.widths, objects[:, :3, 3], objects[:, :3, 0], is_held(motion), objects[:, :3, 2], motion.sizes)
+
+
 def as_states(motion: GripperMotion) -> np.ndarray:
-    """(frames, 12) The pickup as the policy's states; see hdr/learn/state.py."""
-    return make_states(
-        Motion(motion.poses, motion.widths, motion.object_poses[:, :3, 3], motion.object_poses[:, :3, 2], is_held(motion))
-    )
+    """(frames, 12), or (frames, 18) for a box. The pickup as the policy's states; see hdr/learn/state.py."""
+    return make_states(as_demo(motion))

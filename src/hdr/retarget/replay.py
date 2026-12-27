@@ -10,14 +10,13 @@ from hdr.kinematics.transforms import make_transform
 from hdr.motion.reach import CONTROL_PERIOD, MAX_JOINT_SPEED, command_at, plan_waypoints
 from hdr.data.dexycb import Clip
 from hdr.retarget.hand_to_gripper import MAX_OPENING, GripperMotion, retarget
-from hdr.sim.scene import ALL_ITEMS, FINGER_OPEN, HOME_ARM_QPOS, build_model, reset
+from hdr.sim.scene import FINGER_OPEN, HOME_ARM_QPOS, build_model, reset
 
 SLOWDOWN = 2.0  # people move faster than we want the robot to
 HOLD_TIME = 0.7  # seconds to keep holding at the end
 NEAREST_START = 0.33  # metres in front of the base; the person's hand starts closer than this
-CAN = next(item for item in ALL_ITEMS if item.name == "can")
 HALF_TURN = np.diag([-1.0, -1.0, 1.0, 1.0])  # swaps the two fingers, which changes nothing
-LIFTED_HEIGHT = 0.10  # metres the can must end up above where it started
+LIFTED_HEIGHT = 0.10  # metres the object must end up above where it started
 
 
 @dataclass(frozen=True)
@@ -37,11 +36,13 @@ class Result:
     height: float = 0.0
 
 
-def try_clip(clip: Clip, points: np.ndarray) -> Result:
-    """Copy the person. Point the gripper the way the hand pointed, or straight down if that fails."""
+def try_clip(clip: Clip, points: np.ndarray, sizes=None) -> Result:
+    """Copy the person. Point the gripper the way the hand pointed, or straight down if that fails.
+
+    `sizes` are the side lengths of the object's box, for anything but the can."""
     result = Result(False, "the arm cannot follow the hand")
     for how, point_down in (("same angle as the hand", False), ("straight down", True)):
-        motion = retarget(clip, points, point_down)
+        motion = retarget(clip, points, point_down, sizes)
         if motion.grasp_width > MAX_OPENING:
             return Result(False, f"held where it is {motion.grasp_width * 1000:.0f} mm wide; the jaws open {MAX_OPENING * 1000:.0f}")
         plan = plan_replay(motion)
@@ -50,7 +51,7 @@ def try_clip(clip: Clip, points: np.ndarray) -> Result:
         height = replay(*build_scene(motion), plan)
         if height > LIFTED_HEIGHT:
             return Result(True, how, motion, plan, height)
-        result = Result(False, "the can was not lifted", motion, plan, height)
+        result = Result(False, "the object was not lifted", motion, plan, height)
     return result
 
 
@@ -93,8 +94,8 @@ def _plan_from(start: int, poses: np.ndarray, motion: GripperMotion) -> Plan | N
 
 
 def build_scene(motion: GripperMotion) -> tuple[mujoco.MjModel, mujoco.MjData]:
-    """Our robot, with the can standing or lying where the person found it."""
-    model = build_model((replace(CAN, xy=(0.5, 0.0)),))
+    """Our robot, with the object standing or lying where the person found it."""
+    model = build_model((replace(motion.item, xy=(0.5, 0.0)),))
     data = mujoco.MjData(model)
     start_replay(model, data, motion)
     return model, data
@@ -102,20 +103,21 @@ def build_scene(motion: GripperMotion) -> tuple[mujoco.MjModel, mujoco.MjData]:
 
 def start_replay(model: mujoco.MjModel, data: mujoco.MjData, motion: GripperMotion) -> None:
     reset(model, data)
-    half_length = model.geom("can_0").size[1]
-    base = motion.object_start @ make_transform(position=(0, 0, -half_length))  # the can's origin is its base
+    middle = motion.item.shapes[0].z  # how far the object's middle is from its origin
+    base = motion.object_start @ make_transform(position=(0, 0, -middle))
     quaternion = np.zeros(4)
     mujoco.mju_mat2Quat(quaternion, base[:3, :3].ravel())
-    joint = data.joint("can_free")
+    joint = data.joint(f"{motion.item.name}_free")
     joint.qpos[:3], joint.qpos[3:] = base[:3, 3], quaternion
     mujoco.mj_forward(model, data)
 
 
 def replay(model, data, plan: Plan, after_step=lambda: None) -> float:
-    """Play the plan. Returns how far the can ended up above where it started, in metres."""
-    start_height, start_time = data.geom("can_0").xpos[2], data.time
+    """Play the plan. Returns how far the object ended up above where it started, in metres."""
+    thing = data.geom(f"{model.body(model.nbody - 1).name}_0")  # the object is added last
+    start_height, start_time = thing.xpos[2].copy(), data.time
     while (elapsed := data.time - start_time) < len(plan.commands) * CONTROL_PERIOD + HOLD_TIME:
         data.ctrl[:] = command_at(plan.commands, elapsed)
         mujoco.mj_step(model, data)
         after_step()
-    return float(data.geom("can_0").xpos[2] - start_height)
+    return float(thing.xpos[2] - start_height)

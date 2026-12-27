@@ -3,8 +3,8 @@
     .venv/bin/python scripts/follow_picked_objects.py           # all clips, about 50 minutes the first time
     .venv/bin/python scripts/follow_picked_objects.py --grade   # only grade what is there already
 
-Can be stopped and started again: finished clips are kept in data/followed/. DexYCB's labels are only
-used at the end, to grade the answers.
+Can be stopped and started again: outlines are kept in data/followed/, and the finished pickups go to
+data/pickups/. DexYCB's labels are only used at the end, to grade the answers.
 """
 
 import argparse
@@ -12,17 +12,13 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
-from find_picked_objects import EMPTIED, HANDS, PICKED
+from find_picked_objects import EMPTIED
 from PIL import Image
 
-from hdr.data.dexycb import DEXYCB, camera_matrix, camera_poses, picked_object, picked_poses
-from hdr.sim.scene import REPO_ROOT
-from hdr.vision.find_grab import hand_in_3d
-from hdr.vision.fit_box import box_from_outlines
-from hdr.vision.follow_object import follow
+from hdr.data.dexycb import DEXYCB, picked_object, picked_poses
+from hdr.vision.picked import FOLLOWED, PICKED, PICKUPS, load_pickup, save_pickup
 from hdr.vision.reconstruct import CAMERAS
 
-FOLLOWED = REPO_ROOT / "data/followed"
 BEFORE, AFTER, EVERY = 4, 30, 2  # look from this many frames before the grab to this many after, at every 2nd
 WORKERS = 4
 
@@ -53,29 +49,19 @@ def save_outlines(folder: Path) -> None:
     np.savez_compressed(path, masks=np.packbits(masks, axis=-1), frames=frames, grab=grab)
 
 
-def locate(folder: Path):
-    """The object's box, the frames looked at, and how it had moved by each of them."""
-    poses = camera_poses(folder)
-    matrices, places = [camera_matrix(c) for c in CAMERAS], [poses[c] for c in CAMERAS]
-    with np.load(HANDS / f"{folder.name}.npz") as saved:
-        hand = hand_in_3d(saved["hands"].astype(float), matrices, places)
-    with np.load(FOLLOWED / f"{folder.name}.npz") as saved:
-        masks, frames = np.unpackbits(saved["masks"], axis=-1).astype(bool), saved["frames"]
-    box = box_from_outlines(masks[:, 0], matrices, places)
-    return box, frames, follow(box, masks, hand[frames], matrices, places)
-
-
 def grade(folder: Path) -> tuple[str, float, float]:
-    """Typical error of the motion after the first picture: millimetres at the box's middle, and degrees."""
-    box, frames, motions = locate(folder)
-    truth = picked_poses(folder)[frames]
-    truth = truth @ np.linalg.inv(truth[0])
-    middle = np.append(box.centre, 1)
-    off = np.linalg.norm(((motions - truth) @ middle)[:, :3], axis=1) * 1000
+    """Typical error of the object's motion around the lift: millimetres at the box's middle, and degrees."""
+    clip, _ = load_pickup(folder)
+    with np.load(FOLLOWED / f"{folder.name}.npz") as saved:
+        frames = saved["frames"][1:]
+    frames = frames[frames < len(clip.object_pose)]
+    truth = picked_poses(folder)
+    truth = (truth @ np.linalg.inv(truth[0]) @ clip.object_pose[0])[frames]
+    ours = clip.object_pose[frames]
+    off = np.linalg.norm(ours[:, :3, 3] - truth[:, :3, 3], axis=1) * 1000
     # Compare where the longest side points: spinning a can about its own axis cannot be seen
-    ours, theirs = motions[:, :3, :3] @ box.axes[:, 0], truth[:, :3, :3] @ box.axes[:, 0]
-    turned = np.degrees(np.arccos(np.clip(np.abs((ours * theirs).sum(axis=1)), 0, 1)))
-    return picked_object(folder)[1], float(np.median(off[1:])), float(np.median(turned[1:]))
+    turned = np.degrees(np.arccos(np.clip(np.abs((ours[:, :3, 0] * truth[:, :3, 0]).sum(axis=1)), 0, 1)))
+    return picked_object(folder)[1], float(np.median(off)), float(np.median(turned))
 
 
 if __name__ == "__main__":
@@ -86,6 +72,7 @@ if __name__ == "__main__":
     if not clips:
         parser.error("nothing to follow. Is the SSD plugged in? Then run scripts/find_picked_objects.py first.")
     FOLLOWED.mkdir(parents=True, exist_ok=True)
+    PICKUPS.mkdir(parents=True, exist_ok=True)
     if not args.grade:
         for number, clip in enumerate(clips, 1):
             save_outlines(clip)
@@ -94,6 +81,8 @@ if __name__ == "__main__":
 
     done = [clip for clip in clips if (FOLLOWED / f"{clip.name}.npz").exists()]
     with ProcessPoolExecutor(WORKERS) as pool:
+        if not args.grade:
+            list(pool.map(save_pickup, done))
         results = list(pool.map(grade, done))
     errors = np.array([result[1:] for result in results])
     print(f"\nTypical error while the object is lifted, over {len(done)} clips")

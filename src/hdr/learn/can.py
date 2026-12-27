@@ -8,8 +8,9 @@ import numpy as np
 from hdr.data.dexycb import FRAMES_PER_SECOND
 from hdr.learn.get_ready import ReadyController
 from hdr.learn.state import Motion
-from hdr.retarget.hand_to_gripper import is_held
+from hdr.retarget.hand_to_gripper import CAN, as_demo
 from hdr.retarget.replay import SLOWDOWN, build_scene, start_replay, try_clip
+from hdr.sim.scene import Item
 from hdr.sim.sensors import HOLDING_FORCE, grip_force
 
 AHEAD = 6  # frames each action looks ahead: 200 ms of the person's time
@@ -42,8 +43,7 @@ def make_lesson(clip, points) -> Lesson | str:
     if not result.lifted:
         return result.how
     seen, plan = result.motion, result.plan
-    motion = Motion(plan.poses, seen.widths, seen.object_poses[:, :3, 3], seen.object_poses[:, :3, 2], is_held(seen))
-    return Lesson(clip.name, motion, seen.object_start, plan.poses[plan.start])
+    return Lesson(clip.name, as_demo(seen, plan.poses), seen.object_start, plan.poses[plan.start])
 
 
 class CanHeld:
@@ -74,6 +74,7 @@ class CanHeld:
 @dataclass(frozen=True)
 class _Start:
     object_start: np.ndarray
+    item: Item = CAN
 
 
 def try_pickup(policy, starts, lesson: Lesson, seed: int, make_finder=None, watch=lambda data: None) -> str:
