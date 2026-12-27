@@ -83,28 +83,36 @@ def in_front_of(mask: np.ndarray, depth: np.ndarray, reach: int = 4) -> np.ndarr
     return cv2.dilate(blocker.astype(np.uint8), square).astype(bool)
 
 
-class CanFinder:
-    """Call it with the simulation's `data` to get the can's centre and axis in the robot's frame.
+class WristCamera:
+    """The robot's own sensors. `depth_noise` is the depth sensor's error as a fraction of the distance."""
 
-    `find_mask(image)` says which pixels are the can. `depth_noise` is the depth sensor's error as
-    a fraction of the distance. Only sensor readings are used, never the simulator's answer.
-    """
-
-    def __init__(self, model, radius, height, find_mask, depth_noise: float = 0.0, seed: int = 0):
-        self.model, self.size, self.find_mask, self.depth_noise = model, (radius, height), find_mask, depth_noise
+    def __init__(self, model, depth_noise: float = 0.0, seed: int = 0):
+        self.model, self.depth_noise = model, depth_noise
         self.renderer = mujoco.Renderer(model, HEIGHT, WIDTH)
         self.rng = np.random.default_rng(seed)
-        self.base_from_can = self.last_gripper = None
-        self.saw_it = False  # whether the last answer came from the picture or was carried over
-
-    def __call__(self, data: mujoco.MjData) -> tuple[np.ndarray, np.ndarray]:
-        return self.locate(*self.read_sensors(data))
 
     def read_sensors(self, data: mujoco.MjData) -> tuple[np.ndarray, np.ndarray, np.ndarray, bool]:
         """Color picture, depth in metres, gripper pose, and whether the jaws are holding something."""
         sensed, seen = body_readings(self.model, data), camera_readings(self.renderer, data)
         depth = seen["wrist_depth"] / 1000 * (1 + self.depth_noise * self.rng.normal(size=(HEIGHT, WIDTH)))
         return seen["wrist_image"], depth, forward_kinematics(sensed["joint_angles"]), sensed["grip_force"] > HOLDING_FORCE
+
+
+class CanFinder(WristCamera):
+    """Call it with the simulation's `data` to get the can's centre and axis in the robot's frame.
+
+    `find_mask(image)` says which pixels are the can. Only sensor readings are used, never the
+    simulator's answer.
+    """
+
+    def __init__(self, model, radius, height, find_mask, depth_noise: float = 0.0, seed: int = 0):
+        super().__init__(model, depth_noise, seed)
+        self.size, self.find_mask = (radius, height), find_mask
+        self.base_from_can = self.last_gripper = None
+        self.saw_it = False  # whether the last answer came from the picture or was carried over
+
+    def __call__(self, data: mujoco.MjData) -> tuple[np.ndarray, np.ndarray]:
+        return self.locate(*self.read_sensors(data))
 
     def locate(self, image, depth, gripper, holding) -> tuple[np.ndarray, np.ndarray]:
         mask = self.find_mask(image)

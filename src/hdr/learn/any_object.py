@@ -121,29 +121,37 @@ class _Scene:
     item: Item
 
 
-def try_pickup(policy, starts: list[Start], test: Start, seed: int, watch=lambda data: None) -> str:
+def try_pickup(policy, starts: list[Start], test: Start, seed: int, make_finder=None, watch=lambda data: None) -> str:
     """One attempt at the test's box, moved up to 7 cm each way. Returns "clean", "knocked" or "missed".
 
-    The simulator tells the robot where the box is and how big: finding it with the robot's own
-    camera comes later.
+    `make_finder(model)` gives the robot's own way of finding the box, such as BoxFinder, which first
+    looks at it from a few sides. Without it, the simulator tells the robot where the box is and how big.
     """
     box = test.box.copy()
     box[:2, 3] += np.random.default_rng([77, seed]).uniform(-SHIFT, SHIFT, 2)
     scene = _Scene(box, box_item(test.sizes))
     model, data = build_scene(scene)
     start_replay(model, data, scene)
-    geom = data.geom("box_0")
+    geom, held = data.geom("box_0"), BoxHeld(model, data, test.sizes)
 
-    def find(data):
+    def step():
+        mujoco.mj_step(model, data)
+        watch(data)
+
+    def told(data):
         axes = geom.xmat.reshape(3, 3)
         return geom.xpos.copy(), axes[:, 0].copy(), axes[:, 2].copy(), test.sizes
 
-    controller = ReadyController(model, data, policy, HORIZON, find, starts, plan_to_start)
-    held = BoxHeld(model, data, test.sizes)
-    while data.time < TIME_LIMIT:
+    find = make_finder(model) if make_finder else told
+    if make_finder:
+        try:
+            find.look_around(data, step)
+        except ValueError:  # it found no object
+            return "missed"
+    controller, began = ReadyController(model, data, policy, HORIZON, find, starts, plan_to_start), data.time
+    while data.time - began < TIME_LIMIT:
         controller.update(data)
-        mujoco.mj_step(model, data)
-        watch(data)
+        step()
         if held.update(data):
             return "knocked" if held.knocked else "clean"
     return "missed"
