@@ -47,6 +47,14 @@ def test_lesson_starts_with_the_box_on_the_table():
     lesson = make_lesson(box_clip(), SIZES)
     assert lesson.start.box[2, 3] == pytest.approx(SIZES[0] / 2, abs=1e-3)
     assert lesson.motion.sizes is not None
+    assert lesson.motion.grips is None
+
+
+def test_a_lesson_with_points_says_when_the_person_grips():
+    corners = np.array(np.meshgrid(*[np.linspace(-s / 2, s / 2, 9) for s in SIZES])).reshape(3, -1).T
+    motion = make_lesson(box_clip(), SIZES, corners).motion
+    assert len(motion.grips) == len(motion.held)
+    assert not motion.grips[0] and motion.grips[motion.held].all()
 
 
 def test_an_untrained_policy_misses(monkeypatch):

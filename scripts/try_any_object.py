@@ -8,7 +8,7 @@ The objects are 3D scans of the ones in the human videos. 8 and 9 switch between
 Double-click the table to put the object there. Or double-click the object, then hold Ctrl and drag
 it with the right mouse button. The left and right arrow keys turn it, up and down put it on another side.
 Enter sends the robot home. It looks at the object with its wrist
-depth sensor and a fixed one across the table, moves to where a person's
+depth camera and a fixed one across the table (both orange), moves to where a person's
 hand would start for a box of that size, and the policy takes over.
 Esc or Backspace cancels the run.
 """
@@ -24,7 +24,7 @@ from try_can import DOWN, LEFT, RIGHT, UP, TryCan, play
 from hdr.learn.any_object import BoxHeld, Start, get_ready, load_weights
 from hdr.learn.points import PointPolicy
 from hdr.sim.scans import SLICES, load_scan
-from hdr.sim.scene import build_model, find_data, reset, scan_item
+from hdr.sim.scene import build_model, find_data, reset, scan_item, show_fixed_camera
 
 PREVIOUS, NEXT = ord("8"), ord("9")
 AWAY = -3.0  # metres; under the floor
@@ -120,7 +120,10 @@ def policy_starter(model, saved, kinds, exact: bool = False):
         from hdr.vision.depth_box import BoxFinder
 
         # The older policy was only ever tested with the wrist camera
-        finder = BoxFinder(model, depth_noise=0.01, fixed_camera=isinstance(policy, PointPolicy))
+        fixed_camera = isinstance(policy, PointPolicy)
+        finder = BoxFinder(model, depth_noise=0.01, fixed_camera=fixed_camera)
+        if fixed_camera:
+            show_fixed_camera(model)
 
     def told(data):
         """The simulator's answer, for whichever object is on the table."""
@@ -160,4 +163,5 @@ if __name__ == "__main__":
     model, data = make_scene(kinds)
     start_policy = policy_starter(model, saved, kinds, args.exact)
     found_by = "the simulator (cheating)" if args.exact else "wrist depth camera" if args.box else "wrist + fixed depth cameras"
-    play(model, data, lambda viewer, keys: TryObject(model, data, viewer, keys, start_policy, kinds, found_by), args.seconds)
+    view = {} if args.box else {"look_at": (0.55, 0.1, 0.2), "distance": 2.4}  # far enough back to see the fixed camera
+    play(model, data, lambda viewer, keys: TryObject(model, data, viewer, keys, start_policy, kinds, found_by), args.seconds, **view)

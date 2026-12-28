@@ -206,12 +206,12 @@ def make_scene():
     return model, data
 
 
-def play(model, data, make_game, seconds: float) -> None:
+def play(model, data, make_game, seconds: float, look_at=(0.4, 0, 0.15), distance: float = 1.7) -> None:
     """Open the window. `make_game(viewer, keys)` returns what runs in it."""
     keys = deque()  # filled from the window's own thread
     with mujoco.viewer.launch_passive(model, data, key_callback=keys.append) as viewer:
-        viewer.cam.lookat[:] = [0.4, 0, 0.15]
-        viewer.cam.distance, viewer.cam.azimuth, viewer.cam.elevation = 1.7, 140, -28
+        viewer.cam.lookat[:] = look_at
+        viewer.cam.distance, viewer.cam.azimuth, viewer.cam.elevation = distance, 140, -28
         game, opened = make_game(viewer, keys), time.time()
         clock_offset = opened - data.time  # real time minus simulated time
         while viewer.is_running() and time.time() - opened < seconds:

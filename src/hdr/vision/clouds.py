@@ -45,4 +45,7 @@ def save_cloud(folder: Path) -> None:
 
 
 def load_cloud(folder: Path) -> np.ndarray:
+    """Made from the video the first time."""
+    if not (CLOUDS / f"{folder.name}.npy").exists():
+        save_cloud(folder)
     return np.load(CLOUDS / f"{folder.name}.npy")

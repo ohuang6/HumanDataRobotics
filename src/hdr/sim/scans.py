@@ -1,4 +1,4 @@
-"""Real objects for the simulator, from the 3D scans that come with DexYCB.
+"""Real objects for the simulator, from the 3D scans that come with DexYCB, and more from the same makers.
 
 The body's own frame is the box around the object: its middle, with x along the longest side and z
 along the shortest. So "where is the box" and "where is the object" are the same question.
@@ -31,8 +31,40 @@ SCANS = {
     "wood block": ("036_wood_block", 0.729),
     "scissors": ("037_scissors", 0.082),
     "marker": ("040_large_marker", 0.0158),
+    "large clamp": ("051_large_clamp", 0.125),
+    "extra large clamp": ("052_extra_large_clamp", 0.202),
     "foam brick": ("061_foam_brick", 0.028),
 }
+# The rest of the YCB objects that are one solid piece. None is in the human videos, so they only test
+MORE_SCANS = {
+    "strawberry": ("012_strawberry", 0.018),
+    "apple": ("013_apple", 0.068),
+    "lemon": ("014_lemon", 0.029),
+    "peach": ("015_peach", 0.033),
+    "pear": ("016_pear", 0.049),
+    "orange": ("017_orange", 0.047),
+    "plum": ("018_plum", 0.025),
+    "spray bottle": ("022_windex_bottle", 1.022),
+    "sponge": ("026_sponge", 0.0062),
+    "fork": ("030_fork", 0.034),
+    "spoon": ("031_spoon", 0.030),
+    "knife": ("032_knife", 0.031),
+    "spatula": ("033_spatula", 0.0515),
+    "padlock": ("038_padlock", 0.304),
+    "wrench": ("042_adjustable_wrench", 0.252),
+    "phillips screwdriver": ("043_phillips_screwdriver", 0.097),
+    "flat screwdriver": ("044_flat_screwdriver", 0.0984),
+    "hammer": ("048_hammer", 0.665),
+    "medium clamp": ("050_medium_clamp", 0.059),
+    "soccer ball": ("053_mini_soccer_ball", 0.123),
+    "softball": ("054_softball", 0.191),
+    "baseball": ("055_baseball", 0.148),
+    "tennis ball": ("056_tennis_ball", 0.058),
+    "racquetball": ("057_racquetball", 0.041),
+    "golf ball": ("058_golf_ball", 0.046),
+    "rubiks cube": ("077_rubiks_cube", 0.094),
+}
+HOLLOW = ("pitcher", "bowl", "mug")  # solid in our simulator, so their rims and handles cannot be gripped
 SLICES = 8  # contacts need bulging shapes, so an object is cut into this many along its longest side
 TEXTURE = "texture_small.png"  # made by scripts/prepare_scans.py
 

@@ -15,7 +15,7 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
-from hdr.sim.scans import SCANS, add_scan
+from hdr.sim.scans import MORE_SCANS, SCANS, add_scan
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -60,6 +60,8 @@ CAMERA_FOVY = 75  # degrees, top to bottom
 ACROSS_EYE = np.array([1.25, 0.55, 0.65])
 ACROSS_AIM = np.array([0.53, 0.0, 0.05])
 ACROSS_FOVY = 45
+ACROSS_PARTS = ("across_camera_housing", "across_camera_stand")  # hidden unless show_fixed_camera is called
+CAMERA_COLOR = [1.0, 0.45, 0.05, 1]
 
 
 @dataclass(frozen=True)
@@ -85,8 +87,8 @@ class Item:
 
 def scan_item(kind: str, name: str = "box") -> Item:
     """A real object, such as "banana". Its origin is the middle of the box around it."""
-    folder, mass = SCANS[kind]
-    return Item(name, mass, (0.5, 0.0), (), 0.0, scan=find_data(f"dexycb/models/{folder}"))
+    source, (folder, mass) = ("dexycb", SCANS[kind]) if kind in SCANS else ("ycb", MORE_SCANS[kind])
+    return Item(name, mass, (0.5, 0.0), (), 0.0, scan=find_data(f"{source}/models/{folder}"))
 
 
 # Every item we have, laid out so they can all be on the table at once. Simple shapes at real
@@ -196,6 +198,23 @@ def _cancel_arm_gravity(spec: mujoco.MjSpec) -> None:
             body.gravcomp = 1
 
 
+def _add_looks(body, name: str, **shape) -> None:
+    """Something to look at only: it does not collide and has no mass."""
+    body.add_geom(name=name, contype=0, conaffinity=0, mass=0, **shape)
+
+
+def _add_housing(body, name: str, eye, aim, quat, group: int) -> None:
+    """A depth camera's case, 9 cm wide. It sits just behind the eye, so the camera does not see it."""
+    middle = eye - 0.016 * (aim - eye) / np.linalg.norm(aim - eye)
+    _add_looks(body, name, type=BOX, size=[0.045, 0.012, 0.012], pos=middle, quat=quat, rgba=CAMERA_COLOR, group=group)
+
+
+def show_fixed_camera(model: mujoco.MjModel) -> None:
+    """Draw the camera across the table, for a robot that uses it."""
+    for name in ACROSS_PARTS:
+        model.geom(name).group = 2
+
+
 def _add_tool_point_and_cameras(spec: mujoco.MjSpec) -> None:
     hand = spec.body("hand")
     # Tool centre point (TCP): midway between the fingertips. This is the frame we will
@@ -204,26 +223,21 @@ def _add_tool_point_and_cameras(spec: mujoco.MjSpec) -> None:
 
     # Wrist camera, bolted to the front of the hand and tilted towards the fingertips. The tilt
     # and the wide view keep a ball in the picture from the home pose right up to the grasp.
-    # Cosmetic housing only: it does not collide and has no mass.
     eye, aim = CAMERA_EYE, CAMERA_AIM
     quat = look_at(eye, aim, up=(1, 0, 0))
-    hand.add_geom(
-        name="wrist_camera_housing",
-        type=BOX,
-        size=[0.045, 0.012, 0.012],
-        pos=eye - 0.016 * (aim - eye) / np.linalg.norm(aim - eye),
-        quat=quat,
-        rgba=[0.12, 0.12, 0.14, 1],
-        contype=0,
-        conaffinity=0,
-        mass=0,
-        group=2,
-    )
+    _add_housing(hand, "wrist_camera_housing", eye, aim, quat, group=2)
     hand.add_camera(name="wrist", pos=eye, quat=quat, fovy=CAMERA_FOVY)
 
     eye = [1.55, -1.05, 0.95]
     spec.worldbody.add_camera(name="third_person", pos=eye, quat=look_at(eye, [0.30, 0.0, 0.30]), fovy=45)
-    spec.worldbody.add_camera(name="across", pos=ACROSS_EYE, quat=look_at(ACROSS_EYE, ACROSS_AIM), fovy=ACROSS_FOVY)
+
+    eye, aim, world = ACROSS_EYE, ACROSS_AIM, spec.worldbody
+    quat = look_at(eye, aim)
+    world.add_camera(name="across", pos=eye, quat=quat, fovy=ACROSS_FOVY)
+    housing, stand = ACROSS_PARTS
+    _add_housing(world, housing, eye, aim, quat, group=3)
+    top = eye - 0.03 * (aim - eye) / np.linalg.norm(aim - eye)
+    _add_looks(world, stand, type=CYLINDER, size=[0.012, 0, 0], fromto=[*top[:2], -TABLE_HEIGHT, *top], rgba=[0.3, 0.3, 0.33, 1], group=3)
 
 
 def _add_item(spec: mujoco.MjSpec, item: Item) -> None:

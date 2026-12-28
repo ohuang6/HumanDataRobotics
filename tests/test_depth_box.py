@@ -6,6 +6,7 @@ from hdr.kinematics.transforms import make_transform, rot_z
 from hdr.learn.any_object import _Scene
 from hdr.retarget.hand_to_gripper import box_item
 from hdr.retarget.replay import build_scene, start_replay
+from hdr.sim.scene import show_fixed_camera
 from hdr.vision.depth_box import CLOUD_POINTS, BoxFinder
 
 SIZES = np.array([0.12, 0.08, 0.05])
@@ -67,3 +68,10 @@ def test_the_fixed_camera_shows_the_far_side_too(scene):
         assert np.quantile(inside.max(axis=1), 0.95) < 0.007
         nearby[fixed] = np.linalg.norm(points - far, axis=1).min()
     assert nearby[True] < 0.008 < nearby[False]
+
+
+def test_drawing_the_cameras_does_not_change_what_they_see(scene):
+    model, data = scene
+    hidden = BoxFinder(model, depth_noise=0.01, fixed_camera=True).cloud(data)
+    show_fixed_camera(model)
+    np.testing.assert_array_equal(BoxFinder(model, depth_noise=0.01, fixed_camera=True).cloud(data), hidden)

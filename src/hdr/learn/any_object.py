@@ -3,7 +3,7 @@
 The same steps as for the soup can (can.py and get_ready.py), with a box in place of the can.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import mujoco
 import numpy as np
@@ -16,13 +16,15 @@ from hdr.learn.get_ready import ReadyController
 from hdr.learn.points import PointPolicy
 from hdr.learn.state import BOX_STATE_SIZE, Motion, StatePolicy
 from hdr.motion.reach import plan_waypoints
-from hdr.retarget.hand_to_gripper import as_demo, box_item
+from hdr.retarget.hand_to_gripper import as_demo, box_item, grips
 from hdr.retarget.replay import build_scene, start_replay, try_clip
 from hdr.sim.scene import Item
 from hdr.sim.sensors import HOLDING_FORCE, grip_force
 from hdr.vision.picked import box_points
 
 CLEARANCE = 0.05  # metres the gripper must stay from the box's surface while getting ready
+PLACES = np.array([[0.42, -0.2], [0.65, 0.2]])  # metres; where put_down puts things: from, to
+SETTLING, STILL = (0.5, 5.0), 0.02  # seconds at least and at most; m/s and rad/s that count as lying still
 IN_HAND = 0.02  # metres from the gripper to the box's surface, at most, for it to count as held
 
 
@@ -42,8 +44,11 @@ class Lesson:
     start: Start
 
 
-def make_lesson(clip, sizes) -> Lesson | None:
-    """The pickup as a lesson, or None if the robot cannot lift the box by copying it."""
+def make_lesson(clip, sizes, cloud: np.ndarray | None = None) -> Lesson | None:
+    """The pickup as a lesson, or None if the robot cannot lift the box by copying it.
+
+    With `cloud`, the object's points in its own frame, the lesson also says when the person grips.
+    """
     try:
         result = try_clip(clip, box_points(sizes), sizes)
     except ValueError:
@@ -51,7 +56,10 @@ def make_lesson(clip, sizes) -> Lesson | None:
     if not result.lifted:
         return None
     start = Start(result.plan.poses[result.plan.start], result.motion.object_start, np.asarray(sizes))
-    return Lesson(clip.name, as_demo(result.motion, result.plan.poses), start)
+    motion = as_demo(result.motion, result.plan.poses)
+    if cloud is not None:
+        motion = replace(motion, grips=grips(clip, cloud, result.motion))
+    return Lesson(clip.name, motion, start)
 
 
 def from_surface(point, box: np.ndarray, sizes) -> float:
@@ -135,8 +143,31 @@ class _Scene:
     item: Item
 
 
-def try_pickup(policy, starts: list[Start], test: Start, seed: int, make_finder=None, item: Item | None = None) -> str:
-    """One attempt at the test's box, moved up to 7 cm each way. Returns "clean", "knocked" or "missed".
+def put_down(item: Item, sizes, rng: np.random.Generator, ups=(0, 1, 2)) -> Start:
+    """The object at a random place on the table and turned at random, once it lies still.
+
+    `ups` are the sides of its box that may point up, to draw from: 0 is the longest, 2 the shortest.
+    """
+    model = None
+    for _ in range(50):
+        up, turn = rng.choice(ups), rot_z(rng.uniform(0, 2 * np.pi))
+        axes = turn @ np.roll(np.eye(3), up + 1, axis=1)  # axis number `up` points up
+        scene = _Scene(make_transform(axes, (*rng.uniform(*PLACES), sizes[up] / 2)), item)
+        if model is None:
+            model, data = build_scene(scene)
+        else:
+            start_replay(model, data, scene)
+        body, speed = data.body(item.name), data.joint(f"{item.name}_free").qvel
+        while data.time < SETTLING[1] and (data.time < SETTLING[0] or np.abs(speed).max() > STILL):
+            mujoco.mj_step(model, data)
+        inside = (body.xpos[:2] > PLACES[0]).all() and (body.xpos[:2] < PLACES[1]).all()
+        if inside and np.abs(speed).max() <= STILL:
+            return Start(np.eye(4), make_transform(body.xmat.reshape(3, 3).copy(), body.xpos.copy()), np.asarray(sizes))
+    raise RuntimeError(f"{item.name} keeps rolling away")
+
+
+def try_pickup(policy, starts: list[Start], test: Start, seed: int, make_finder=None, item: Item | None = None, shift: float = SHIFT) -> str:
+    """One attempt at the test's box, moved up to `shift` metres each way. Returns "clean", "knocked" or "missed".
 
     `item` is the real object to put there. Without one, it is a plain box.
 
@@ -144,7 +175,7 @@ def try_pickup(policy, starts: list[Start], test: Start, seed: int, make_finder=
     Without it, the simulator tells the robot where the box is and how big.
     """
     box = test.box.copy()
-    box[:2, 3] += np.random.default_rng([77, seed]).uniform(-SHIFT, SHIFT, 2)
+    box[:2, 3] += np.random.default_rng([77, seed]).uniform(-shift, shift, 2)
     scene = _Scene(box, item or box_item(test.sizes))
     model, data = build_scene(scene)
     start_replay(model, data, scene)
