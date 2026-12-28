@@ -15,6 +15,8 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
+from hdr.sim.scans import SCANS, add_scan
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -54,6 +56,11 @@ CAMERA_EYE = np.array([0.075, 0.0, 0.035])
 CAMERA_AIM = np.array([0.0, 0.0, HAND_TO_TCP + 0.08])
 CAMERA_FOVY = 75  # degrees, top to bottom
 
+# A fixed depth camera across the table, looking back at the robot. On a real robot this is measured once.
+ACROSS_EYE = np.array([1.25, 0.55, 0.65])
+ACROSS_AIM = np.array([0.53, 0.0, 0.05])
+ACROSS_FOVY = 45
+
 
 @dataclass(frozen=True)
 class Shape:
@@ -73,6 +80,13 @@ class Item:
     shapes: tuple[Shape, ...]
     grip_width: float  # width the jaws must span at the widest intended grasp
     yaw: float = 0.0
+    scan: Path | None = None  # folder with a 3D scan of a real object, instead of simple shapes
+
+
+def scan_item(kind: str, name: str = "box") -> Item:
+    """A real object, such as "banana". Its origin is the middle of the box around it."""
+    folder, mass = SCANS[kind]
+    return Item(name, mass, (0.5, 0.0), (), 0.0, scan=find_data(f"dexycb/models/{folder}"))
 
 
 # Every item we have, laid out so they can all be on the table at once. Simple shapes at real
@@ -209,6 +223,7 @@ def _add_tool_point_and_cameras(spec: mujoco.MjSpec) -> None:
 
     eye = [1.55, -1.05, 0.95]
     spec.worldbody.add_camera(name="third_person", pos=eye, quat=look_at(eye, [0.30, 0.0, 0.30]), fovy=45)
+    spec.worldbody.add_camera(name="across", pos=ACROSS_EYE, quat=look_at(ACROSS_EYE, ACROSS_AIM), fovy=ACROSS_FOVY)
 
 
 def _add_item(spec: mujoco.MjSpec, item: Item) -> None:
@@ -218,6 +233,8 @@ def _add_item(spec: mujoco.MjSpec, item: Item) -> None:
         quat=[np.cos(item.yaw / 2), 0, 0, np.sin(item.yaw / 2)],
     )
     body.add_freejoint(name=f"{item.name}_free")
+    if item.scan:
+        add_scan(spec, body, item.name, item.scan, item.mass)
     for i, shape in enumerate(item.shapes):
         body.add_geom(
             name=f"{item.name}_{i}",

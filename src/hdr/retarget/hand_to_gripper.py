@@ -19,6 +19,7 @@ DENSITY = 400.0  # kg per cubic metre of box, a guess: videos do not show weight
 LIGHTEST, HEAVIEST = 0.05, 0.5  # kg
 FINGERTIP_DEPTH = 0.004  # metres from a labelled fingertip to the skin, roughly
 SMOOTHING = 2.0  # frames; evens out small jumps in the hand labels
+TOUCHING = 0.01  # metres; how much further from the object than usual while holding still counts as touching
 LIFTED = 0.005  # metres the object must rise to count as moving
 
 # Where DexYCB's table goes in front of our robot. The person reaches along the table's -y, and
@@ -131,6 +132,23 @@ def retarget(clip: Clip, points: np.ndarray, point_down: bool = True, sizes=None
         item=CAN if sizes is None else box_item(sizes),
         sizes=sizes,
     )
+
+
+def grips(clip: Clip, cloud: np.ndarray, motion: GripperMotion) -> np.ndarray:
+    """(frames,) True from when the thumb and a finger both touch the object, if it is then lifted.
+
+    `cloud` is points on the object, in its own frame. The tracked fingertips are inside the fingers and not
+    exact, so touching means about as close as while holding. How far apart the fingers are says little: a
+    relaxed hand can be more closed before it reaches than while it holds something.
+    """
+    hand, objects = clip.hand[motion.first_frame :], clip.object_pose[motion.first_frame :]
+    tips = np.stack([smooth(hand[:, tip], SMOOTHING) for tip in (THUMB_TIP, INDEX_TIP, MIDDLE_TIP)], axis=1)
+    seen_from_object = np.einsum("nji,nkj->nki", objects[:, :3, :3], tips - objects[:, None, :3, 3])
+    away = np.array([[np.linalg.norm(cloud - tip, axis=1).min() for tip in frame] for frame in seen_from_object])
+    away = np.maximum(away[:, 0], away[:, 1:].min(axis=1))
+    held = motion.grasp_frame
+    apart = np.flatnonzero(away[: held + 1] > np.median(away[held:]) + TOUCHING)
+    return np.arange(len(hand)) > (min(apart[-1], held - 1) if len(apart) else -1)
 
 
 def is_held(motion: GripperMotion) -> np.ndarray:

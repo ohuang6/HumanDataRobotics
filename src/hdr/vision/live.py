@@ -16,8 +16,8 @@ import numpy as np
 
 from hdr.kinematics.panda import forward_kinematics
 from hdr.kinematics.transforms import invert, make_transform
-from hdr.sim.scene import CAMERA_AIM, CAMERA_EYE, CAMERA_FOVY, HAND_TO_TCP
-from hdr.sim.sensors import HOLDING_FORCE, body_readings, camera_readings
+from hdr.sim.scene import ACROSS_AIM, ACROSS_EYE, ACROSS_FOVY, CAMERA_AIM, CAMERA_EYE, CAMERA_FOVY, HAND_TO_TCP
+from hdr.sim.sensors import HOLDING_FORCE, body_readings, camera_readings, depth_reading
 from hdr.vision.fit_cylinder import (
     DIRECTIONS,
     best_fit,
@@ -34,20 +34,24 @@ CLOUD_POINTS = 200
 MM_PER_PIXEL = 2.0  # how many mm of depth error count as much as one pixel of outline error
 MIN_EDGE, MIN_CLOUD = 15, 30  # with fewer points than this, do not trust the picture
 
-_focal = HEIGHT / 2 / np.tan(np.radians(CAMERA_FOVY) / 2)
-WRIST_CAMERA_MATRIX = np.array([[_focal, 0, (WIDTH - 1) / 2], [0, _focal, (HEIGHT - 1) / 2], [0, 0, 1]])
+
+def _matrix(fovy: float) -> np.ndarray:
+    focal = HEIGHT / 2 / np.tan(np.radians(fovy) / 2)
+    return np.array([[focal, 0, (WIDTH - 1) / 2], [0, focal, (HEIGHT - 1) / 2], [0, 0, 1]])
 
 
-def _gripper_from_camera() -> np.ndarray:
-    """Where the camera sits on the hand. Camera axes: x right, y down, z into the picture."""
-    z = (CAMERA_AIM - CAMERA_EYE) / np.linalg.norm(CAMERA_AIM - CAMERA_EYE)
-    y = -np.array([1.0, 0, 0])  # the top of the picture points along the hand's x
+def _pose(eye, aim, up) -> np.ndarray:
+    """A camera's 4x4 pose. Its axes: x right, y down, z into the picture. `up` is where the picture's top points."""
+    z = (aim - eye) / np.linalg.norm(aim - eye)
+    y = -np.array(up, dtype=float)
     y = y - (y @ z) * z
     y /= np.linalg.norm(y)
-    return make_transform(np.column_stack([np.cross(y, z), y, z]), CAMERA_EYE - [0, 0, HAND_TO_TCP])
+    return make_transform(np.column_stack([np.cross(y, z), y, z]), eye)
 
 
-GRIPPER_FROM_CAMERA = _gripper_from_camera()
+WRIST_CAMERA_MATRIX, ACROSS_CAMERA_MATRIX = _matrix(CAMERA_FOVY), _matrix(ACROSS_FOVY)
+GRIPPER_FROM_CAMERA = make_transform(position=(0, 0, -HAND_TO_TCP)) @ _pose(CAMERA_EYE, CAMERA_AIM, (1, 0, 0))
+BASE_FROM_ACROSS = _pose(ACROSS_EYE, ACROSS_AIM, (0, 0, 1))
 
 
 def point_cloud(depth: np.ndarray, mask: np.ndarray, camera_matrix: np.ndarray = WRIST_CAMERA_MATRIX) -> np.ndarray:
@@ -91,10 +95,17 @@ class WristCamera:
         self.renderer = mujoco.Renderer(model, HEIGHT, WIDTH)
         self.rng = np.random.default_rng(seed)
 
+    def _noisy(self, millimetres: np.ndarray) -> np.ndarray:
+        return millimetres / 1000 * (1 + self.depth_noise * self.rng.normal(size=(HEIGHT, WIDTH)))
+
+    def read_across(self, data: mujoco.MjData) -> np.ndarray:
+        """Depth in metres from the fixed camera across the table."""
+        return self._noisy(depth_reading(self.renderer, data, "across"))
+
     def read_sensors(self, data: mujoco.MjData) -> tuple[np.ndarray, np.ndarray, np.ndarray, bool]:
         """Color picture, depth in metres, gripper pose, and whether the jaws are holding something."""
         sensed, seen = body_readings(self.model, data), camera_readings(self.renderer, data)
-        depth = seen["wrist_depth"] / 1000 * (1 + self.depth_noise * self.rng.normal(size=(HEIGHT, WIDTH)))
+        depth = self._noisy(seen["wrist_depth"])
         return seen["wrist_image"], depth, forward_kinematics(sensed["joint_angles"]), sensed["grip_force"] > HOLDING_FORCE
 
 

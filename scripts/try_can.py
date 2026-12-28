@@ -35,11 +35,11 @@ MAX_LAG = 0.2  # seconds the simulation may trail real time before we stop catch
 class TryCan:
     """`start_policy(data)` returns something that drives the robot when its `update(data)` is called."""
 
-    def __init__(self, model, data, viewer, keys: deque, start_policy, found_by: str = "the robot's own sensors"):
+    def __init__(self, model, data, viewer, keys: deque, start_policy, found_by: str = "the robot's own sensors", item: str = "can"):
         self.found_by = found_by
         self.model, self.data, self.viewer, self.keys, self.start_policy = model, data, viewer, keys, start_policy
-        self.radius, self.half = model.geom("can_0").size[:2]
-        self.can_id, self.joint = model.body("can").id, data.joint("can_free")
+        self.radius, self.half = model.geom(f"{item}_0").size[:2]
+        self.can_id, self.joint = model.body(item).id, data.joint(f"{item}_free")
         self.xy, self.yaw, self.lying = np.array([0.5, 0.0]), 0.0, False
         self.driver = self.drag = None
         self.wins = self.tries = 0
@@ -114,7 +114,7 @@ class TryCan:
     def _press(self, key: int) -> None:
         if key in ENTER:
             self._set_up("Running")
-            self.driver, self.held, self.started = self.start_policy(self.data), CanHeld(self.model, self.data), self.data.time
+            self.driver, self.held, self.started = self.start_policy(self.data), self._held_check(), self.data.time
             self.moved_since_run = False
         elif key in CANCEL:
             self._set_up("Ready" if self.driver is None else "Cancelled")
@@ -123,12 +123,19 @@ class TryCan:
             self.lying = {DOWN: True, UP: False}.get(key, self.lying)
             self._set_up("Ready")
 
+    # What differs for other objects; see try_any_object.py
+
+    def _held_check(self):
+        return CanHeld(self.model, self.data)
+
+    def _describe(self) -> str:
+        return f"Can lying at {np.degrees(self.yaw) % 180:.0f} degrees" if self.lying else "Can standing"
+
     def _finish(self, success: bool, status: str) -> None:
         self.driver, self.status = None, status
         self.tries += 1
         self.wins += success
-        way = f"lying at {np.degrees(self.yaw) % 180:.0f} degrees" if self.lying else "standing"
-        print(f"{status}  Can {way} at ({self.xy[0]:.2f}, {self.xy[1]:+.2f}). Score: {self.wins} of {self.tries}", flush=True)
+        print(f"{status}  {self._describe()} at ({self.xy[0]:.2f}, {self.xy[1]:+.2f}). Score: {self.wins} of {self.tries}", flush=True)
 
     def update(self) -> None:
         """Call once per simulation step."""
@@ -142,8 +149,8 @@ class TryCan:
             return
         try:
             self.driver.update(self.data)
-        except ValueError:  # the detector found nothing in the first picture
-            self._finish(False, "Cannot see the can from home.")
+        except ValueError:  # it found nothing in the first picture
+            self._finish(False, "Cannot see it from home.")
             return
         if self.held.update(self.data):
             self._finish(True, "Picked up, but knocked it first." if self.held.knocked else "Picked up!")
@@ -199,23 +206,15 @@ def make_scene():
     return model, data
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--exact", action="store_true", help="cheat: the simulator tells the robot where the can is")
-    parser.add_argument("--policy", default=find_data("policies/can.pt"))
-    parser.add_argument("--seconds", type=float, default=float("inf"), help="close automatically after this long")
-    args = parser.parse_args()
-
-    model, data = make_scene()
-    start_policy = policy_starter(model, args.policy, args.exact)
+def play(model, data, make_game, seconds: float) -> None:
+    """Open the window. `make_game(viewer, keys)` returns what runs in it."""
     keys = deque()  # filled from the window's own thread
     with mujoco.viewer.launch_passive(model, data, key_callback=keys.append) as viewer:
         viewer.cam.lookat[:] = [0.4, 0, 0.15]
         viewer.cam.distance, viewer.cam.azimuth, viewer.cam.elevation = 1.7, 140, -28
-        found_by = "the simulator (cheating)" if args.exact else "the robot's own sensors"
-        game, opened = TryCan(model, data, viewer, keys, start_policy, found_by), time.time()
+        game, opened = make_game(viewer, keys), time.time()
         clock_offset = opened - data.time  # real time minus simulated time
-        while viewer.is_running() and time.time() - opened < args.seconds:
+        while viewer.is_running() and time.time() - opened < seconds:
             frame_start = time.time()
             if abs(frame_start - clock_offset - data.time) > MAX_LAG:
                 clock_offset = frame_start - data.time  # fell behind: carry on from here
@@ -225,3 +224,16 @@ if __name__ == "__main__":
             viewer.set_texts([(None, mujoco.mjtGridPos.mjGRID_TOPLEFT, *game.text())])
             viewer.sync()
             time.sleep(max(0, FRAME_PERIOD - (time.time() - frame_start)))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--exact", action="store_true", help="cheat: the simulator tells the robot where the can is")
+    parser.add_argument("--policy", default=find_data("policies/can.pt"))
+    parser.add_argument("--seconds", type=float, default=float("inf"), help="close automatically after this long")
+    args = parser.parse_args()
+
+    model, data = make_scene()
+    start_policy = policy_starter(model, args.policy, args.exact)
+    found_by = "the simulator (cheating)" if args.exact else "the robot's own sensors"
+    play(model, data, lambda viewer, keys: TryCan(model, data, viewer, keys, start_policy, found_by), args.seconds)

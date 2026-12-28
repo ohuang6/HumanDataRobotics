@@ -103,7 +103,7 @@ def build_scene(motion: GripperMotion) -> tuple[mujoco.MjModel, mujoco.MjData]:
 
 def start_replay(model: mujoco.MjModel, data: mujoco.MjData, motion: GripperMotion) -> None:
     reset(model, data)
-    middle = motion.item.shapes[0].z  # how far the object's middle is from its origin
+    middle = motion.item.shapes[0].z if motion.item.shapes else 0.0  # how far the object's middle is from its origin
     base = motion.object_start @ make_transform(position=(0, 0, -middle))
     quaternion = np.zeros(4)
     mujoco.mju_mat2Quat(quaternion, base[:3, :3].ravel())

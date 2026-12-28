@@ -60,13 +60,18 @@ def grip_force(model: mujoco.MjModel, data: mujoco.MjData) -> float:
     return float(max(0.0, pushes.min()))
 
 
-def camera_readings(renderer: mujoco.Renderer, data: mujoco.MjData, fixed_camera: bool = False) -> dict[str, np.ndarray]:
-    renderer.update_scene(data, camera="wrist")
-    pictures = {"wrist_image": renderer.render().copy()}
+def depth_reading(renderer: mujoco.Renderer, data: mujoco.MjData, camera: str) -> np.ndarray:
+    """Distance into the picture at every pixel, in whole millimetres."""
+    renderer.update_scene(data, camera=camera)
     renderer.enable_depth_rendering()
     metres = renderer.render()
     renderer.disable_depth_rendering()
-    pictures["wrist_depth"] = np.clip(np.round(metres * 1000), 0, MAX_DEPTH).astype(np.uint16)
+    return np.clip(np.round(metres * 1000), 0, MAX_DEPTH).astype(np.uint16)
+
+
+def camera_readings(renderer: mujoco.Renderer, data: mujoco.MjData, fixed_camera: bool = False) -> dict[str, np.ndarray]:
+    renderer.update_scene(data, camera="wrist")
+    pictures = {"wrist_image": renderer.render().copy(), "wrist_depth": depth_reading(renderer, data, "wrist")}
     if fixed_camera:
         renderer.update_scene(data, camera="third_person")
         pictures["third_person_image"] = renderer.render().copy()

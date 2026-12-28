@@ -9,6 +9,7 @@ from hdr.kinematics.inverse import closest_ik
 from hdr.kinematics.panda import forward_kinematics
 from hdr.kinematics.transforms import make_transform, rotation_to_vector, vector_to_rotation
 from hdr.learn.model import WristPolicy
+from hdr.learn.points import GRIPPER, SHOWN
 from hdr.learn.state import StatePolicy, state_now
 from hdr.learn.state import apply_action as apply_state_action
 from hdr.motion.pickup import ball_position
@@ -101,10 +102,30 @@ class StateController(_Controller):
         sensed = body_readings(self.model, data)
         gripper = forward_kinematics(sensed["joint_angles"])
         held = sensed["grip_force"] > HOLDING_FORCE
-        state = state_now(gripper, sensed["finger_positions"].sum(), held, *self.find_object(data))
+        seen = self.look(data, gripper, sensed["finger_positions"].sum(), held)
         with torch.inference_mode():
-            action = self.policy.act(torch.as_tensor(state, dtype=torch.float32)[None])[0].double().numpy()
-        return apply_state_action(_near(gripper, self.target), action)
+            action = self.policy.act(*(torch.as_tensor(x, dtype=torch.float32)[None] for x in seen))[0].double().numpy()
+        return apply_state_action(_near(gripper, self.target), action)[0], self.finger(action[6])
+
+    def look(self, data, gripper, opening, held) -> tuple[np.ndarray, ...]:
+        """What the policy gets."""
+        return (state_now(gripper, opening, held, *self.find_object(data)),)
+
+    def finger(self, output: float) -> float:
+        """Each finger's command, from the policy's last output: here the width between the jaws."""
+        return output / 2
+
+
+class PointController(StateController):
+    """The policy gets the object's points (points.py). `find_object.cloud(data)` gives them in the robot's frame."""
+
+    def look(self, data, gripper, opening, held) -> tuple[np.ndarray, ...]:
+        points = (self.find_object.cloud(data)[:SHOWN] - gripper[:3, 3]) @ gripper[:3, :3]
+        return points, state_now(gripper, opening, held, gripper[:3, 3])[GRIPPER]
+
+    def finger(self, output: float) -> float:
+        """Grip or let go. To grip is to close until something stops the jaws; the motor's force is capped."""
+        return FINGER_CLOSED if output > 0.5 else FINGER_OPEN
 
 
 class HeldCheck:

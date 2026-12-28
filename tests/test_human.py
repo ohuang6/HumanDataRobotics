@@ -3,7 +3,7 @@ import pytest
 
 from hdr.data.dexycb import DEXYCB, INDEX_TIP, MIDDLE_TIP, SOUP_CAN, THUMB_TIP, WRIST, Clip, clips_of, load_clip, model_points
 from hdr.kinematics.transforms import invert
-from hdr.retarget.hand_to_gripper import ROBOT_FROM_TABLE, SQUEEZE, retarget
+from hdr.retarget.hand_to_gripper import ROBOT_FROM_TABLE, SQUEEZE, grips, retarget
 from hdr.retarget.replay import try_clip
 
 WIDTH, HEIGHT = 0.067, 0.102
@@ -85,3 +85,13 @@ def test_every_real_can_starts_on_the_table_and_is_lifted():
 def test_table_marker_frame_is_a_proper_rotation():
     pose = load_clip(clips_of(SOUP_CAN)[0]).object_pose
     np.testing.assert_allclose(pose[0] @ invert(pose[0]), np.eye(4), atol=1e-6)
+
+
+def test_a_grip_begins_when_the_fingers_touch_and_not_while_reaching():
+    clip = made_up_clip()  # it closes from frame 25 to 32 and lifts from 34
+    clip.hand[3:10, [INDEX_TIP, MIDDLE_TIP]] = clip.hand[3:10, [THUMB_TIP]] + [0.02, 0, 0]  # nearly closed, but far away
+    side = np.vstack([can_points() * [1, 1, share] for share in np.linspace(0, 1, 20)])
+    motion = retarget(clip, can_points())
+    begins = np.argmax(grip := grips(clip, side, motion)) + motion.first_frame
+    assert 25 < begins <= 32
+    assert grip[begins - motion.first_frame :].all()

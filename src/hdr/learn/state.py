@@ -61,6 +61,7 @@ class Motion:
     held: np.ndarray | None = None  # (rows,) True while the object is held; None if it never is
     short_sides: np.ndarray | None = None  # (rows, 3) where the box's shortest side points; None without a box
     sizes: np.ndarray | None = None  # (3,) or (rows, 3) the box's side lengths, longest first
+    grips: np.ndarray | None = None  # (rows,) True while the person's fingers grip the object; only points.py uses it
 
     @property
     def is_held(self) -> np.ndarray:
@@ -110,7 +111,7 @@ def make_actions(motion: Motion, ahead: int, start: np.ndarray | None = None) ->
     return np.column_stack([move, turn, openings])
 
 
-def nudged(motion: Motion, ahead: int, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
+def nudge(motion: Motion, rng: np.random.Generator) -> Motion:
     """The demo again, as if the gripper were slightly off its path, heading back to the same goal.
 
     A demo only shows one perfect path, so without this the policy has no idea what to do a few
@@ -128,7 +129,13 @@ def nudged(motion: Motion, ahead: int, rng: np.random.Generator) -> tuple[np.nda
     moved = replace(motion, grippers=grippers, openings=openings, object_positions=objects)
     if motion.sizes is not None:
         moved = replace(moved, sizes=np.clip(motion.sizes + rng.normal(scale=NUDGE_SIZE, size=(rows, 3)), 0.005, None))
-    return make_states(moved), make_actions(motion, ahead, start=grippers)
+    return moved
+
+
+def nudged(motion: Motion, ahead: int, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
+    """States and actions of a nudged copy."""
+    moved = nudge(motion, rng)
+    return make_states(moved), make_actions(motion, ahead, start=moved.grippers)
 
 
 def apply_action(last_target: np.ndarray, action: np.ndarray) -> tuple[np.ndarray, float]:

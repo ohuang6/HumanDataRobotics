@@ -11,8 +11,10 @@ import numpy as np
 from hdr.kinematics.panda import forward_kinematics
 from hdr.kinematics.transforms import make_transform, rot_z
 from hdr.learn.can import HELD_TIME, HORIZON, KNOCKED, LIFTED, SHIFT, TIME_LIMIT
+from hdr.learn.controller import PointController, StateController
 from hdr.learn.get_ready import ReadyController
-from hdr.learn.state import Motion
+from hdr.learn.points import PointPolicy
+from hdr.learn.state import BOX_STATE_SIZE, Motion, StatePolicy
 from hdr.motion.reach import plan_waypoints
 from hdr.retarget.hand_to_gripper import as_demo, box_item
 from hdr.retarget.replay import build_scene, start_replay, try_clip
@@ -90,18 +92,30 @@ def plan_to_start(joints, starts, position, long_side, short_side, sizes) -> lis
     return None
 
 
+def load_weights(weights: dict) -> StatePolicy | PointPolicy:
+    """The policy that these weights belong to: one that sees a box, or one that sees points."""
+    policy = PointPolicy() if "point_mean" in weights else StatePolicy(size=BOX_STATE_SIZE)
+    policy.load_state_dict(weights)
+    return policy.eval()
+
+
+def get_ready(model, data, policy, horizon: float, find, starts) -> ReadyController:
+    """Moves to where a person's hand would start, then lets the policy drive with what it needs to see."""
+    drive = PointController if isinstance(policy, PointPolicy) else StateController
+    return ReadyController(model, data, policy, horizon, find, starts, plan_to_start, drive)
+
+
 class BoxHeld:
     """Has the box been held up in the air for long enough? Create it with the box on the table."""
 
-    def __init__(self, model: mujoco.MjModel, data: mujoco.MjData, sizes):
-        self.model, self.sizes, self.since = model, sizes, None
+    def __init__(self, model: mujoco.MjModel, data: mujoco.MjData, sizes, name: str = "box"):
+        self.model, self.sizes, self.name, self.since = model, sizes, name, None
         self.start = self._box(data)
         self.gripped = self.knocked = False
 
-    @staticmethod
-    def _box(data) -> np.ndarray:
-        geom = data.geom("box_0")
-        return make_transform(geom.xmat.reshape(3, 3).copy(), geom.xpos.copy())
+    def _box(self, data) -> np.ndarray:
+        body = data.body(self.name)
+        return make_transform(body.xmat.reshape(3, 3).copy(), body.xpos.copy())
 
     def update(self, data: mujoco.MjData) -> bool:
         box = self._box(data)
@@ -121,37 +135,33 @@ class _Scene:
     item: Item
 
 
-def try_pickup(policy, starts: list[Start], test: Start, seed: int, make_finder=None, watch=lambda data: None) -> str:
+def try_pickup(policy, starts: list[Start], test: Start, seed: int, make_finder=None, item: Item | None = None) -> str:
     """One attempt at the test's box, moved up to 7 cm each way. Returns "clean", "knocked" or "missed".
 
-    `make_finder(model)` gives the robot's own way of finding the box, such as BoxFinder, which first
-    looks at it from a few sides. Without it, the simulator tells the robot where the box is and how big.
+    `item` is the real object to put there. Without one, it is a plain box.
+
+    `make_finder(model)` gives the robot's own way of finding the box, such as BoxFinder.
+    Without it, the simulator tells the robot where the box is and how big.
     """
     box = test.box.copy()
     box[:2, 3] += np.random.default_rng([77, seed]).uniform(-SHIFT, SHIFT, 2)
-    scene = _Scene(box, box_item(test.sizes))
+    scene = _Scene(box, item or box_item(test.sizes))
     model, data = build_scene(scene)
     start_replay(model, data, scene)
-    geom, held = data.geom("box_0"), BoxHeld(model, data, test.sizes)
-
-    def step():
-        mujoco.mj_step(model, data)
-        watch(data)
+    body, held = data.body("box"), BoxHeld(model, data, test.sizes)
 
     def told(data):
-        axes = geom.xmat.reshape(3, 3)
-        return geom.xpos.copy(), axes[:, 0].copy(), axes[:, 2].copy(), test.sizes
+        axes = body.xmat.reshape(3, 3)
+        return body.xpos.copy(), axes[:, 0].copy(), axes[:, 2].copy(), test.sizes
 
     find = make_finder(model) if make_finder else told
-    if make_finder:
+    controller = get_ready(model, data, policy, HORIZON, find, starts)
+    while data.time < TIME_LIMIT:
         try:
-            find.look_around(data, step)
+            controller.update(data)
         except ValueError:  # it found no object
             return "missed"
-    controller, began = ReadyController(model, data, policy, HORIZON, find, starts, plan_to_start), data.time
-    while data.time - began < TIME_LIMIT:
-        controller.update(data)
-        step()
+        mujoco.mj_step(model, data)
         if held.update(data):
             return "knocked" if held.knocked else "clean"
     return "missed"
