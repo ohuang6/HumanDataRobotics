@@ -50,6 +50,12 @@ def test_lesson_starts_with_the_box_on_the_table():
     assert lesson.motion.grips is None
 
 
+def test_there_is_a_lesson_in_a_pickup_the_robot_cannot_copy():
+    assert make_lesson(box_clip(), SIZES).copied
+    wide = make_lesson(box_clip(), np.array([0.2, 0.15, 0.12]))
+    assert not wide.copied and len(wide.motion.grippers) == len(wide.motion.held)
+
+
 def test_a_lesson_with_points_says_when_the_person_grips():
     corners = np.array(np.meshgrid(*[np.linspace(-s / 2, s / 2, 9) for s in SIZES])).reshape(3, -1).T
     motion = make_lesson(box_clip(), SIZES, corners).motion

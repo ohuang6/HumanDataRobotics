@@ -7,7 +7,8 @@
     .venv/bin/python scripts/train_any_object.py --box     # the older policy, which sees a box around the object instead
     .venv/bin/python scripts/train_any_object.py --box --exact   # cheating but quick: the simulator says where the box is
 
-Run follow_picked_objects.py first. It learns from what the videos show and nothing else.
+Run follow_picked_objects.py first. It learns from what the videos show and nothing else: from every pickup, also
+the ones that our gripper cannot copy. Those are not used to begin from, or to test with. The box policy leaves them out.
 The test uses 3D scans of the real objects (prepare_scans.py), lying the way the person found them.
 The robot finds the object with its depth cameras: the wrist one, and for the points also the fixed one.
 The names are only used to choose which objects to hold out, and which scan to test with.
@@ -89,13 +90,13 @@ def attempt(job) -> str:
     return try_pickup(policy, starts, test, number, make_finder if camera else None, scan_item(name))
 
 
-def save(path: Path, weights: dict, starts: list[Start], lessons: list[tuple[str, Lesson]]) -> None:
-    """`lessons` are only kept so that try_any_object.py has some boxes to put on the table."""
+def save(path: Path, weights: dict, starts: list[Start], lessons: list[tuple[str, Lesson]], learned: list[str]) -> None:
+    """`lessons` say how objects lay in the videos, for trying and testing. `learned` are the kinds of objects it was shown."""
     poses = torch.as_tensor(np.array([(s.gripper, s.box) for s in starts]).reshape(-1, 2, 4, 4))
     sizes = torch.as_tensor(np.array([s.sizes for s in starts]).reshape(-1, 3))
     path.parent.mkdir(parents=True, exist_ok=True)
     boxes = [(name, torch.as_tensor(lesson.start.box), torch.as_tensor(lesson.start.sizes)) for name, lesson in lessons]
-    torch.save({"weights": weights, "starts": poses, "sizes": sizes, "boxes": boxes}, path)
+    torch.save({"weights": weights, "starts": poses, "sizes": sizes, "boxes": boxes, "learned": learned}, path)
 
 
 def load(path: Path) -> tuple[dict, list[Start]]:
@@ -127,13 +128,15 @@ if __name__ == "__main__":
     gently = {"initializer": os.nice, "initargs": (10,)}  # let other apps go first
     with ProcessPoolExecutor(WORKERS, **gently) as pool:
         found = [row for row in pool.map(study, folders, chunksize=4) if row[1]]
-        lessons, tests = [(name, lesson) for name, lesson, _, _ in found], [(name, test) for name, *_, test in found]
-        known, clouds = zip(*[(lesson, cloud) for name, lesson, cloud, _ in found if name not in args.hold_out], strict=True)
-        print(f"learning from {len(known)} pickups of {len({n for n, _ in lessons} - set(args.hold_out))} objects", flush=True)
+        copied = [row for row in found if row[1].copied]
+        lessons, tests = [(name, lesson) for name, lesson, _, _ in copied], [(name, test) for name, *_, test in copied]
+        shown = [row for row in (copied if args.box else found) if row[0] not in args.hold_out]
+        known, clouds, learned = [row[1] for row in shown], [row[2] for row in shown], sorted({row[0] for row in shown})
+        print(f"learning from {len(known)} pickups of {len(learned)} objects", flush=True)
 
         policies = [load(out)] if args.saved else []
         for seed, weights in enumerate(pool.map(fit, [(known, clouds, seed, args.box) for seed in range(0 if args.saved else args.seeds)])):
-            starts = [lesson.start for lesson in known]
+            starts = [lesson.start for lesson in known if lesson.copied]
             if args.box:
                 good = list(pool.map(works, [(weights, lesson) for lesson in known]))
                 starts = [start for start, ok in zip(starts, good, strict=True) if ok]
@@ -148,7 +151,7 @@ if __name__ == "__main__":
     if not args.saved:
         lifted = (results[:, ~np.isin(names, args.hold_out)] != "missed").sum(axis=(1, 2))
         print(f"lifted by each training run, of the objects it learned from: {lifted.tolist()}")
-        save(out, *policies[lifted.argmax()], lessons)
+        save(out, *policies[lifted.argmax()], lessons, learned)
         if args.all and not args.out:  # keep the copy used without the SSD up to date
             COPIES.mkdir(parents=True, exist_ok=True)
             shutil.copy(out, COPIES)

@@ -4,7 +4,7 @@
     .venv/bin/python scripts/evaluate_pickups.py any       # any object: those, and ones it has never seen
 
 Each try puts one object on the table, at a random place and turned at random. It lies like in the videos:
-    trained   the object and the side it lies on come from a random one of the pickups the policy learned from
+    trained   the object and the side it lies on come from a random one of the pickups that our gripper can copy
     any       a random kind of object, on a side it had in those videos. If it was in none of them, on any
               side where the jaws fit around it from above, like in all but one of the videos
 The robot finds it with its own depth cameras. It counts if the object stays 10 cm up, in the hand, for a second.
@@ -29,15 +29,15 @@ from hdr.sim.scene import FINGER_OPEN, find_data, scan_item
 WORKERS = 5
 
 
-def learned_from(saved) -> list[str]:
-    """The kinds of objects with a pickup among the ones the policy was given. The file lists held-out ones too."""
-    return sorted({name for name, box, _ in saved["boxes"] if any(torch.equal(box, start[1]) for start in saved["starts"])})
-
-
 def pickups(saved) -> list[tuple[str, tuple[int]]]:
-    """The object of every pickup the policy learned from, and which side of its box pointed up."""
-    known = learned_from(saved)
-    return [(name, (int(box[2, :3].abs().argmax()),)) for name, box, _ in saved["boxes"] if name in known]
+    """The object of every pickup the robot may begin like, and which side of its box pointed up."""
+    begun = [start[1] for start in saved["starts"]]
+    return [(name, (int(box[2, :3].abs().argmax()),)) for name, box, _ in saved["boxes"] if any(torch.equal(box, b) for b in begun)]
+
+
+def learned_from(saved) -> list[str]:
+    """The kinds of objects it was shown. Older files do not say, but those policies only saw the pickups above."""
+    return saved.get("learned") or sorted({name for name, _ in pickups(saved)})
 
 
 def fitting_sides(sizes) -> tuple[int, ...]:
@@ -100,7 +100,7 @@ if __name__ == "__main__":
     saved = torch.load(args.policy, map_location="cpu", weights_only=True)
     known, choices = learned_from(saved), pickups(saved) if args.objects == "trained" else every_kind(saved)
     kinds = sorted({kind for kind, _ in choices})
-    print(f"{args.tries} tries with {len(kinds)} kinds of objects, {len(known)} of them trained on", flush=True)
+    print(f"{args.tries} tries with {len(kinds)} kinds of objects, {len({*known} & {*kinds})} of them trained on", flush=True)
     with ProcessPoolExecutor(WORKERS, initializer=start_worker, initargs=(args.policy,)) as pool:
         results = list(pool.map(attempt, [(choices, args.seed, i) for i in range(args.tries)], chunksize=2))
 

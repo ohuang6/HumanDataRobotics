@@ -62,6 +62,7 @@ def test_fitting_sides():
 
 def test_held_out_objects_do_not_count_as_trained_on():
     assert learned_from(SAVED) == ["foam brick"]
+    assert learned_from(SAVED | {"learned": ["bowl", "foam brick"]}) == ["bowl", "foam brick"]
     assert pickups(SAVED) == [("foam brick", (0,)), ("foam brick", (0,))]
 
 

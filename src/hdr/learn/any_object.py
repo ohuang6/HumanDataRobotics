@@ -17,7 +17,7 @@ from hdr.learn.get_ready import ReadyController
 from hdr.learn.points import PointPolicy
 from hdr.learn.state import BOX_STATE_SIZE, Motion, StatePolicy
 from hdr.motion.reach import plan_waypoints
-from hdr.retarget.hand_to_gripper import as_demo, box_item, grips
+from hdr.retarget.hand_to_gripper import as_demo, box_item, grips, retarget
 from hdr.retarget.replay import build_scene, start_replay, try_clip
 from hdr.sim.scene import Item
 from hdr.sim.sensors import HOLDING_FORCE, grip_force
@@ -44,24 +44,29 @@ class Lesson:
     name: str
     motion: Motion
     start: Start
+    copied: bool = True  # whether the robot lifts the object by copying the person
 
 
 def make_lesson(clip, sizes, cloud: np.ndarray | None = None) -> Lesson | None:
-    """The pickup as a lesson, or None if the robot cannot lift the box by copying it.
+    """The pickup as a lesson, or None if the hand is not seen before it moves the object.
 
+    If the robot cannot lift the box by copying the person, there is still something to learn from how they
+    reached. But the robot should not begin where they did: see `copied`.
     With `cloud`, the object's points in its own frame, the lesson also says when the person grips.
     """
     try:
         result = try_clip(clip, box_points(sizes), sizes)
+        seen, poses, first = result.motion, None, 0
+        if result.lifted:
+            poses, first = result.plan.poses, result.plan.start
+        else:
+            seen = retarget(clip, box_points(sizes), False, sizes)  # the way the hand really pointed
     except ValueError:
         return None
-    if not result.lifted:
-        return None
-    start = Start(result.plan.poses[result.plan.start], result.motion.object_start, np.asarray(sizes))
-    motion = as_demo(result.motion, result.plan.poses)
+    motion = as_demo(seen, poses)
     if cloud is not None:
-        motion = replace(motion, grips=grips(clip, cloud, result.motion))
-    return Lesson(clip.name, motion, start)
+        motion = replace(motion, grips=grips(clip, cloud, seen))
+    return Lesson(clip.name, motion, Start(motion.grippers[first], seen.object_start, np.asarray(sizes)), result.lifted)
 
 
 def from_surface(point, box: np.ndarray, sizes) -> float:
