@@ -63,7 +63,7 @@ Every row was measured on the same tries as the one before it, within each test.
 - **It has only ever run in simulation**, with one object on the table.
 - **The videos are not ordinary ones yet.** They come from a dataset filmed with several calibrated depth cameras, and three of them are used. Learning from a single normal camera is the goal.
 - It often **bumps the object** before gripping it.
-- Large clamps and wrenches still defeat it, and so does anything wider than its 8 cm jaws.
+- Some shapes still defeat it: a wrench (0 of 5), an extra large clamp (1 of 6), a spoon (2 of 8), and anything wider than its 8 cm jaws.
 - Before the policy takes over, a planned move brings the gripper to where a person's hand would start.
 
 ## Try it
