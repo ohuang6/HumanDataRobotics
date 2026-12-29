@@ -11,7 +11,7 @@
 | Objects from the training videos | **86%** (259 of 300) |
 | Objects it had **never seen** | **75%** (155 of 208) |
 
-All of it comes from **45 human pickups: 84 seconds of video**.
+All of it comes from **45 human pickups: 84 seconds of video**. These are the scores of the best of three training runs; [the others did worse](#what-it-cannot-do-yet).
 
 ## How it works
 
@@ -56,12 +56,15 @@ Every row was measured on the same tries as the one before it, within each test.
 | Look once, then move | 60% |
 | Look again before every move, at the person's real speed | **78%** |
 
+The first test averages three training runs, the current one uses the best of them. Over all three runs, looking again took the score from 59% to 66%.
+
 **The test:** a random object at a random place, turned at random. It counts if the robot holds it 10 cm up for a second. There are 39 kinds of objects, 26 of which are in none of the videos. With 300 tries, luck alone can move a result by about 5 points.
 
 ## What it cannot do yet
 
 - **It has only ever run in simulation**, with one object on the table.
 - **The videos are not ordinary ones yet.** They come from a dataset filmed with several calibrated depth cameras, and three of them are used. Learning from a single normal camera is the goal.
+- **Training depends on luck.** The same recipe run three times picked up 77, 69 and 51 of the same 100 random objects. With so few videos, small differences matter a lot.
 - It often **bumps the object** before gripping it.
 - Some shapes still defeat it: a wrench (0 of 5), an extra large clamp (1 of 6), a spoon (2 of 8), and anything wider than its 8 cm jaws.
 - Before the policy takes over, a planned move brings the gripper to where a person's hand would start.
