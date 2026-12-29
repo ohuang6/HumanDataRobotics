@@ -58,7 +58,7 @@ def test_the_robot_is_told_or_finds_the_object_on_the_table(game, exact):
     from hdr.learn.state import BOX_STATE_SIZE, StatePolicy
 
     nothing = torch.zeros(0, 2, 4, 4), torch.zeros(0, 3)
-    saved = {"weights": StatePolicy(size=BOX_STATE_SIZE).state_dict(), "starts": nothing[0], "sizes": nothing[1], "horizon": 0.4}
+    saved = {"weights": StatePolicy(size=BOX_STATE_SIZE).state_dict(), "starts": nothing[0], "sizes": nothing[1]}
     game.keys.append(NEXT)
     play(game, 0.5)
     position, long_side, _, sizes = policy_starter(game.model, saved, KINDS, exact)(game.data).find_object(game.data)
@@ -82,7 +82,7 @@ def test_the_policy_that_sees_points_gets_the_ones_on_the_object(game):
     from hdr.learn.points import SHOWN, PointPolicy
 
     nothing = torch.zeros(0, 2, 4, 4), torch.zeros(0, 3)
-    saved = {"weights": PointPolicy().state_dict(), "starts": nothing[0], "sizes": nothing[1], "horizon": 0.4}
+    saved = {"weights": PointPolicy().state_dict(), "starts": nothing[0], "sizes": nothing[1]}
     game.keys.append(NEXT)
     play(game, 0.5)
     ready = policy_starter(game.model, saved, KINDS)(game.data)

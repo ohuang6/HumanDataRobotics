@@ -25,7 +25,7 @@ import torch
 
 from hdr.data.dexycb import DEXYCB, picked_object, picked_poses
 from hdr.learn.any_object import Lesson, Start, load_weights, make_lesson, practice, try_pickup
-from hdr.learn.can import AHEAD, HORIZON
+from hdr.learn.can import AHEAD
 from hdr.learn.points import PointPolicy, train_on_points
 from hdr.learn.state import train
 from hdr.retarget.hand_to_gripper import ROBOT_FROM_TABLE
@@ -95,7 +95,7 @@ def save(path: Path, weights: dict, starts: list[Start], lessons: list[tuple[str
     sizes = torch.as_tensor(np.array([s.sizes for s in starts]).reshape(-1, 3))
     path.parent.mkdir(parents=True, exist_ok=True)
     boxes = [(name, torch.as_tensor(lesson.start.box), torch.as_tensor(lesson.start.sizes)) for name, lesson in lessons]
-    torch.save({"weights": weights, "starts": poses, "sizes": sizes, "horizon": HORIZON, "boxes": boxes}, path)
+    torch.save({"weights": weights, "starts": poses, "sizes": sizes, "boxes": boxes}, path)
 
 
 def load(path: Path) -> tuple[dict, list[Start]]:

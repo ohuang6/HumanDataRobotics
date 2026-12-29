@@ -9,7 +9,7 @@ Double-click the table to put the object there. Or double-click the object, then
 it with the right mouse button. The left and right arrow keys turn it, up and down put it on another side.
 Enter sends the robot home. It looks at the object with its wrist
 depth camera and a fixed one across the table (both orange), moves to where a person's
-hand would start for a box of that size, and the policy takes over.
+hand would start for a box of that size, and the policy takes over. It looks again before every move.
 Esc or Backspace cancels the run.
 """
 
@@ -135,7 +135,7 @@ def policy_starter(model, saved, kinds, exact: bool = False):
     def start(data):
         if finder:  # forget the last run
             finder.box = None
-        return get_ready(model, data, policy, saved["horizon"], finder or told, starts)
+        return get_ready(model, data, policy, finder or told, starts)
 
     return start
 

@@ -8,9 +8,10 @@ from dataclasses import dataclass, replace
 import mujoco
 import numpy as np
 
+from hdr.data.dexycb import FRAMES_PER_SECOND
 from hdr.kinematics.panda import forward_kinematics
 from hdr.kinematics.transforms import make_transform, rot_z
-from hdr.learn.can import HELD_TIME, HORIZON, KNOCKED, LIFTED, SHIFT, TIME_LIMIT
+from hdr.learn.can import AHEAD, HELD_TIME, HORIZON, KNOCKED, LIFTED, SHIFT, TIME_LIMIT
 from hdr.learn.controller import PointController, StateController
 from hdr.learn.get_ready import ReadyController
 from hdr.learn.points import PointPolicy
@@ -22,6 +23,7 @@ from hdr.sim.scene import Item
 from hdr.sim.sensors import HOLDING_FORCE, grip_force
 from hdr.vision.picked import box_points
 
+FULL_SPEED = AHEAD / FRAMES_PER_SECOND  # seconds per action for the policy that sees points: as long as the person took
 CLEARANCE = 0.05  # metres the gripper must stay from the box's surface while getting ready
 PLACES = np.array([[0.42, -0.2], [0.65, 0.2]])  # metres; where put_down puts things: from, to
 SETTLING, STILL = (0.5, 5.0), 0.02  # seconds at least and at most; m/s and rad/s that count as lying still
@@ -107,9 +109,9 @@ def load_weights(weights: dict) -> StatePolicy | PointPolicy:
     return policy.eval()
 
 
-def get_ready(model, data, policy, horizon: float, find, starts) -> ReadyController:
+def get_ready(model, data, policy, find, starts) -> ReadyController:
     """Moves to where a person's hand would start, then lets the policy drive with what it needs to see."""
-    drive = PointController if isinstance(policy, PointPolicy) else StateController
+    drive, horizon = (PointController, FULL_SPEED) if isinstance(policy, PointPolicy) else (StateController, HORIZON)
     return ReadyController(model, data, policy, horizon, find, starts, plan_to_start, drive)
 
 
@@ -186,7 +188,7 @@ def try_pickup(policy, starts: list[Start], test: Start, seed: int, make_finder=
         return body.xpos.copy(), axes[:, 0].copy(), axes[:, 2].copy(), test.sizes
 
     find = make_finder(model) if make_finder else told
-    controller = get_ready(model, data, policy, HORIZON, find, starts)
+    controller = get_ready(model, data, policy, find, starts)
     while data.time < TIME_LIMIT:
         try:
             controller.update(data)

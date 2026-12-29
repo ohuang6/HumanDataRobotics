@@ -2,11 +2,12 @@ import mujoco
 import numpy as np
 import pytest
 
+from hdr.kinematics.inverse import solve_ik
 from hdr.kinematics.transforms import make_transform, rot_z
 from hdr.learn.any_object import _Scene
 from hdr.retarget.hand_to_gripper import box_item
 from hdr.retarget.replay import build_scene, start_replay
-from hdr.sim.scene import show_fixed_camera
+from hdr.sim.scene import ARM_JOINTS, HOME_ARM_QPOS, show_fixed_camera
 from hdr.vision.depth_box import CLOUD_POINTS, BoxFinder
 
 SIZES = np.array([0.12, 0.08, 0.05])
@@ -48,13 +49,43 @@ def test_an_empty_table_has_nothing_on_it(scene):
         BoxFinder(model, depth_noise=0.01)(data)
 
 
-def test_the_points_lie_on_the_object_and_stay_there(scene):
+def outside(points, pose=POSE):
+    """How far nearly all of the points are from being inside the box, at most, in metres."""
+    return np.quantile((np.abs((points - pose[:3, 3]) @ pose[:3, :3]) - SIZES / 2).max(axis=1), 0.95)
+
+
+def test_the_points_follow_the_object_when_it_is_bumped(scene):
     model, data = scene
-    finder = BoxFinder(model, depth_noise=0.01)
+    finder = BoxFinder(model, depth_noise=0.01, fixed_camera=True)
     points = finder.cloud(data)
-    inside = np.abs((points - POSE[:3, 3]) @ POSE[:3, :3]) - SIZES / 2
-    assert len(points) == CLOUD_POINTS and np.quantile(inside.max(axis=1), 0.95) < 0.006
-    np.testing.assert_allclose(finder.cloud(data), points, atol=1e-9)
+    assert len(points) == CLOUD_POINTS and outside(points) < 0.007
+    data.joint("box_free").qpos[:2] += [0.05, -0.04]
+    mujoco.mj_forward(model, data)
+    moved = POSE.copy()
+    moved[:2, 3] += [0.05, -0.04]
+    assert outside(finder.cloud(data), moved) < 0.007
+
+
+def test_the_robot_is_not_part_of_the_object(scene):
+    """With the open jaws around the box, right in front of both cameras."""
+    model, data = scene
+    finder = BoxFinder(model, depth_noise=0.01, fixed_camera=True)
+    finder(data)
+    above = make_transform(POSE[:3, :3] @ np.diag([1.0, -1, -1]), POSE[:3, 3] + [0, 0, 0.01])
+    joints = solve_ik(above, HOME_ARM_QPOS)
+    for name, angle in zip(ARM_JOINTS, joints, strict=True):
+        data.joint(name).qpos[0] = angle
+    mujoco.mj_forward(model, data)
+    assert outside(finder.cloud(data)) < 0.007
+
+
+def test_a_hidden_object_is_remembered(scene):
+    model, data = scene
+    finder = BoxFinder(model, depth_noise=0.01, fixed_camera=True)
+    finder.cloud(data)
+    data.joint("box_free").qpos[:3] = [0, 0, -5]
+    mujoco.mj_forward(model, data)
+    assert outside(finder.cloud(data)) < 0.007
 
 
 def test_the_fixed_camera_shows_the_far_side_too(scene):
