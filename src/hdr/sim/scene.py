@@ -23,7 +23,11 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 def find_data(name: str) -> Path:
     """A file or folder in data/, or its copy in data_copy/ when the SSD with data/ is not connected."""
     original = REPO_ROOT / "data" / name
-    return original if original.exists() else REPO_ROOT / "data_copy" / name
+    try:
+        found = original.exists()
+    except OSError:  # it was disconnected a moment ago
+        found = False
+    return original if found else REPO_ROOT / "data_copy" / name
 
 
 CAN_SCAN = find_data("dexycb/models/005_tomato_soup_can")  # optional: makes the can look real
@@ -181,7 +185,14 @@ def _set_up_gripper(spec: mujoco.MjSpec) -> None:
     The stock model acts like a weak spring (about 3 N on a can) and drops things. This one
     is stiff but capped. The motor's force is shared by two fingers, so 70 N is 35 N per
     finger.
+
+    The fingers also stop hard at the end of their travel, like real ones. MuJoCo's usual stops are
+    springy: pushed down on a wide box, the jaws gave way and opened to 11 cm instead of 8.
     """
+    for name in FINGER_JOINTS:
+        joint = spec.joint(name)
+        joint.solref_limit = [2 * spec.option.timestep, 1]  # as stiff as MuJoCo can handle
+        joint.solimp_limit = [0.99, 0.999, 0.0005, 0.5, 2]
     stiffness, damping, max_force = 10_000.0, 100.0, 70.0
     gripper = spec.actuator("actuator8")
     gripper.name = "gripper"
@@ -302,7 +313,7 @@ def build_model(items: tuple[Item, ...] = ITEMS) -> mujoco.MjModel:
     _add_tool_point_and_cameras(spec)
     for item in items:
         _add_item(spec, item)
-    if CAN_SCAN.exists() and any(item.name == "can" for item in items):
+    if any(item.name == "can" for item in items) and CAN_SCAN.exists():
         _dress_can(spec)
 
     home = spec.key("home")

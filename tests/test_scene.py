@@ -69,3 +69,12 @@ def test_cameras_see_every_item(model, data, items, camera):
 def test_default_scene_is_one_ball_in_front_of_the_robot():
     assert [item.name for item in ITEMS] == ["ball"]
     assert ITEMS[0].xy == (0.5, 0.0)
+
+
+def test_the_fingers_cannot_be_forced_open_further_than_they_go(model, data):
+    for _ in range(500):
+        for joint in ("finger_joint1", "finger_joint2"):
+            data.joint(joint).qfrc_applied[0] = 200  # newtons
+        mujoco.mj_step(model, data)
+    assert data.joint("finger_joint1").qpos[0] < FINGER_OPEN + 0.001
+    assert data.joint("finger_joint2").qpos[0] < FINGER_OPEN + 0.001
