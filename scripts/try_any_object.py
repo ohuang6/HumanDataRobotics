@@ -23,7 +23,7 @@ from try_can import DOWN, LEFT, RIGHT, UP, TryCan, play
 
 from hdr.learn.any_object import BoxHeld, Start, get_ready, load_weights
 from hdr.learn.points import PointPolicy
-from hdr.sim.scans import SLICES, load_scan
+from hdr.sim.scans import load_scan
 from hdr.sim.scene import build_model, find_data, reset, scan_item, show_fixed_camera
 
 PREVIOUS, NEXT = ord("8"), ord("9")
@@ -35,7 +35,9 @@ class TryObject(TryCan):
     """`kinds` is a list of (kind of object, sizes with the longest first, which side the person found facing up)."""
 
     def __init__(self, model, data, viewer, keys, start_policy, kinds, found_by: str = "the robot's own depth sensor"):
-        self.kinds, self.geoms = kinds, [model.body_geomadr[model.body(_body(kind)).id] + np.arange(1, SLICES + 1) for kind, *_ in kinds]
+        self.kinds = kinds
+        of_body = [np.flatnonzero(model.geom_bodyid == model.body(_body(kind)).id) for kind, *_ in kinds]
+        self.geoms = [geoms[model.geom_contype[geoms] > 0] for geoms in of_body]  # those that can be touched
         self._choose(model, data, 0)
         super().__init__(model, data, viewer, keys, start_policy, found_by, item=_body(self.name))
 

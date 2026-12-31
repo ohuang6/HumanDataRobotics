@@ -35,6 +35,8 @@ MAX_LAG = 0.2  # seconds the simulation may trail real time before we stop catch
 class TryCan:
     """`start_policy(data)` returns something that drives the robot when its `update(data)` is called."""
 
+    time_limit = TIME_LIMIT
+
     def __init__(self, model, data, viewer, keys: deque, start_policy, found_by: str = "the robot's own sensors", item: str = "can"):
         self.found_by = found_by
         self.model, self.data, self.viewer, self.keys, self.start_policy = model, data, viewer, keys, start_policy
@@ -154,7 +156,7 @@ class TryCan:
             return
         if self.held.update(self.data):
             self._finish(True, "Picked up, but knocked it first." if self.held.knocked else "Picked up!")
-        elif self.data.time - self.started > TIME_LIMIT:
+        elif self.data.time - self.started > self.time_limit:
             self._finish(False, "Missed.")
 
     def text(self) -> tuple[str, str]:
