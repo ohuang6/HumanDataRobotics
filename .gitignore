@@ -20,3 +20,6 @@ MANO*
 
 .DS_Store
 MUJOCO_LOG.TXT
+
+# Work in progress, kept local
+src/hdr/rl_manual/

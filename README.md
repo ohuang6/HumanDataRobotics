@@ -1,19 +1,25 @@
 # HumanDataRobotics
 
-**A simulated robot arm that learned to pick things up by watching people. It was never shown a robot doing it.**
+**A simulated robot arm that learned to pick things up in two ways: by watching people, and by trying it itself.**
+
+| | [Imitation learning](#imitation-learning-watching-people) | [Reinforcement learning](#reinforcement-learning-trying-it-itself) |
+|---|---|---|
+| Learns from | 45 human pickups, 84 seconds of video | 500,000 steps of its own practice, no examples |
+| Algorithm | Copy what the hand did next | Soft actor-critic (SAC), written from scratch |
+| Objects it trained with | **86%** (259 of 300) | **94%** (94 of 100) |
+| Objects it had **never seen** | **75%** (155 of 208) | **96%** (96 of 100) |
+
+In both, the robot finds the object with its own depth cameras when it is scored, and a pickup counts if it holds the object 10 cm up for a second. **The two columns are not a race:** they were tested on different objects, places and starting poses.
+
+## Imitation learning: watching people
 
 ![Six pickups: a mustard bottle, a banana and a soup can from the training videos, and an apple, a Rubik's cube and a screwdriver the robot had never seen](docs/pickups.gif)
 
-*Six successful tries from the test below, at real speed. The robot finds each object with its own depth cameras.*
+*Six successful tries from the test below, at real speed. The robot was never shown a robot doing it.*
 
-| | Picked up |
-|---|---|
-| Objects from the training videos | **86%** (259 of 300) |
-| Objects it had **never seen** | **75%** (155 of 208) |
+The scores are those of the best of three training runs; [the others did worse](#what-it-cannot-do-yet).
 
-All of it comes from **45 human pickups: 84 seconds of video**. These are the scores of the best of three training runs; [the others did worse](#what-it-cannot-do-yet).
-
-## How it works
+### How it works
 
 ```mermaid
 flowchart LR
@@ -41,7 +47,7 @@ flowchart LR
 
 The robot knows its own shape and joint angles, so it knows what its cameras would see if the table were empty. Anything closer than that is the object. The simulator never tells it where the object is.
 
-## What made it better
+### What made it better
 
 Every row was measured on the same tries as the one before it, within each test.
 
@@ -60,14 +66,57 @@ The first test averages three training runs, the current one uses the best of th
 
 **The test:** a random object at a random place, turned at random. It counts if the robot holds it 10 cm up for a second. There are 39 kinds of objects, 26 of which are in none of the videos. With 300 tries, luck alone can move a result by about 5 points.
 
+## Reinforcement learning: trying it itself
+
+![Six pickups by the reinforcement learning policy: an orange, a meat can and a wrench it practiced with, and a banana, a hammer and a mustard bottle it never practiced with](docs/pickups_rl.gif)
+
+*Six successful tries, at real speed, seen only with its own cameras.*
+
+Here nobody shows the robot anything. It tries, gets a reward for progress, and slowly finds out what works.
+
+```mermaid
+flowchart LR
+    A[Object as 3D points<br>+ 6 gripper numbers] --> B[PointNet]
+    B --> C[Actor:<br>what to do]
+    C -->|move, turn, grip<br>every 0.2 s| D[Simulator]
+    D --> A
+    D -->|reward| E[Replay buffer]
+    E --> F[Two critics:<br>how good was it?]
+    F -->|improve| C
+```
+
+- **What it sees:** 128 points on the object as seen from the gripper, plus the gripper's tilt, height and opening, and whether it holds something.
+- **What it does:** moves up to 5 cm along each axis, turns, and opens or closes, five times a second.
+- **What it is rewarded for:** getting closer (2 per metre), gripping (1), lifting while holding (up to 2), and holding it up (2). Undoing progress costs what it earned. Moving, turning and switching the grip cost a little.
+- **What it practices with:** made-up boxes, balls and cylinders of random size, and 3D scans of real objects. Ten more scans are kept only for testing. Every try starts with another object, place, side and arm pose.
+- **The algorithm:** SAC with two critics, target networks, a replay buffer and a self-tuning exploration bonus, in PyTorch, without a reinforcement learning library.
+
+To be fast, practice uses points worked out from the object's exact place in the simulator, keeping only those the cameras could see. The scores below use the camera pictures.
+
+| 100 tries each | Fingers fit around it | Too wide from above |
+|---|---|---|
+| Scans it practiced with | **77 of 80** | 17 of 20 |
+| Scans it had never seen | **86 of 86** | 10 of 14 |
+| Made-up flat boxes | | 54 of 100 |
+
+**Do not trust the "too wide" column yet.** Surfaces in the simulator give way a little when pushed hard, and the robot learned to use that to tip up flat boxes. In an earlier test it lifted 70 of 150, but only 6 of 150 once the surfaces were made hard. Objects that fit kept working: 45 of 51 that it practiced with, and 51 of 52 that it had not.
+
 ## What it cannot do yet
 
-- **It has only ever run in simulation**, with one object on the table.
+- **Both have only ever run in simulation**, with one object on the table.
+
+Imitation learning:
+
 - **The videos are not ordinary ones yet.** They come from a dataset filmed with several calibrated depth cameras, and three of them are used. Learning from a single normal camera is the goal.
 - **Training depends on luck.** The same recipe run three times picked up 77, 69 and 51 of the same 100 random objects. With so few videos, small differences matter a lot.
 - It often **bumps the object** before gripping it.
 - Some shapes still defeat it: a wrench (0 of 5), an extra large clamp (1 of 6), a spoon (2 of 8), and anything wider than its 8 cm jaws.
 - Before the policy takes over, a planned move brings the gripper to where a person's hand would start.
+
+Reinforcement learning:
+
+- **Flat boxes** wider than the gripper: what it learned relies on soft surfaces, as described above.
+- **It needs a simulator** to practice in, for 500,000 steps. The human videos are 84 seconds.
 
 ## Try it
 
@@ -78,7 +127,9 @@ Needs macOS and Python 3.13.
 .venv/bin/mjpython scripts/view_scene.py --click          # double-click a point, the gripper goes there
 ```
 
-The rest needs [DexYCB](https://dex-ycb.github.io) in `data/dexycb` (12 GB per person filmed). Trained policies are not included.
+### Imitation learning
+
+This needs [DexYCB](https://dex-ycb.github.io) in `data/dexycb` (12 GB per person filmed). Trained policies are not included.
 
 ```bash
 .venv/bin/python scripts/find_picked_objects.py           # 1. outline whatever people pick up
@@ -88,6 +139,16 @@ The rest needs [DexYCB](https://dex-ycb.github.io) in `data/dexycb` (12 GB per p
 .venv/bin/python scripts/train_any_object.py --all --seeds 3   # 3. train
 .venv/bin/python scripts/evaluate_pickups.py any          # 4. measure the pickup rate (or: trained)
 .venv/bin/mjpython scripts/try_any_object.py              #    or put objects down yourself and watch
+```
+
+### Reinforcement learning
+
+This needs the 3D scans from `prepare_scans.py` above. It saves the policy in `outputs/rl/pickup.pt`.
+
+```bash
+.venv/bin/python scripts/rl/train.py                      # 1. practice
+.venv/bin/python scripts/rl/evaluate.py                   # 2. measure the pickup rate, with cameras only
+.venv/bin/mjpython scripts/rl/watch.py                    #    or put objects down yourself and watch
 ```
 
 <details>
@@ -133,7 +194,8 @@ The rest needs [DexYCB](https://dex-ycb.github.io) in `data/dexycb` (12 GB per p
 |---|---|
 | `src/hdr/vision` | Find hands and objects, in the videos and live on the robot |
 | `src/hdr/retarget` | Turn a hand's motion into a gripper's |
-| `src/hdr/learn` | The policies, their training, and driving the robot with them |
+| `src/hdr/learn` | Imitation learning: the policies, their training, and driving the robot with them |
+| `src/hdr/rl` | Reinforcement learning: the practice environment, the networks and SAC |
 | `src/hdr/kinematics`, `src/hdr/motion` | Forward and inverse kinematics, and smooth paths, written from scratch |
 | `src/hdr/sim` | The [MuJoCo](https://mujoco.org) scene, sensors and scanned objects |
 
